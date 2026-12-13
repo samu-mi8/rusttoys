@@ -170,7 +170,11 @@ pub fn eval(input: &str) -> Option<f64> {
     if !toks.iter().any(|t| matches!(t, Tok::Num(_))) && !input.contains("pi") {
         return None;
     }
-    let mut p = Parser { toks, pos: 0, computed: false };
+    let mut p = Parser {
+        toks,
+        pos: 0,
+        computed: false,
+    };
     let v = p.expr()?;
     (p.pos == p.toks.len() && p.computed && v.is_finite()).then_some(v)
 }

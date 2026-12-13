@@ -8,12 +8,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use windows::core::PWSTR;
-use windows::Win32::System::Com::{
-    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem,
-    KF_FLAG_DEFAULT, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, SHGetKnownFolderItem, KF_FLAG_DEFAULT,
+    SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
 
 use super::matcher::{initials, normalize};
@@ -51,9 +49,10 @@ unsafe fn enumerate_inner() -> windows::core::Result<Vec<AppEntry>> {
             break;
         }
         for item in batch.iter().take(fetched as usize).flatten() {
-            let (Some(name), Some(id)) =
-                (display_name(item, SIGDN_NORMALDISPLAY), display_name(item, SIGDN_PARENTRELATIVEPARSING))
-            else {
+            let (Some(name), Some(id)) = (
+                display_name(item, SIGDN_NORMALDISPLAY),
+                display_name(item, SIGDN_PARENTRELATIVEPARSING),
+            ) else {
                 continue;
             };
             let norm = normalize(&name);
@@ -61,7 +60,12 @@ unsafe fn enumerate_inner() -> windows::core::Result<Vec<AppEntry>> {
                 continue;
             }
             let initials = initials(&norm);
-            out.push(AppEntry { name, id, norm, initials });
+            out.push(AppEntry {
+                name,
+                id,
+                norm,
+                initials,
+            });
         }
     }
     out.sort_by(|a, b| a.norm.cmp(&b.norm));
@@ -77,7 +81,9 @@ unsafe fn display_name(item: &IShellItem, kind: SIGDN) -> Option<String> {
 
 /// Start-menu clutter that nobody wants to launch from a search box.
 fn is_noise(norm: &str) -> bool {
-    ["uninstall", "disinstall", "readme", "release notes"].iter().any(|w| norm.contains(w))
+    ["uninstall", "disinstall", "readme", "release notes"]
+        .iter()
+        .any(|w| norm.contains(w))
 }
 
 /// Launch counts, persisted as `count<TAB>id` lines.

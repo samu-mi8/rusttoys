@@ -11,48 +11,42 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{
-    COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
-};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     AlphaBlend, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
-    GetObjectW, GetTextExtentPoint32W, InvalidateRect, MonitorFromPoint, RoundRect,
-    SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAP, BLENDFUNCTION,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_BOTTOM,
-    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP,
-    DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, MONITORINFO,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetObjectW,
+    GetTextExtentPoint32W, InvalidateRect, MonitorFromPoint, RoundRect, SelectObject, SetBkMode,
+    SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAP, BLENDFUNCTION, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_BOTTOM, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_TOP, DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR,
-    VK_RETURN, VK_SHIFT, VK_UP,
+    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN,
+    VK_SHIFT, VK_UP,
 };
 use windows::Win32::UI::Shell::{
-    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, ShellExecuteW,
-    SIIGBF_ICONONLY,
+    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, ShellExecuteW, SIIGBF_ICONONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW,
-    CS_DROPSHADOW, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, WM_ACTIVATE, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, CS_DROPSHADOW, GWLP_USERDATA, HWND_TOPMOST,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, WM_ACTIVATE,
+    WM_APP, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::util::{clipboard_text, rgb, scale, set_clipboard_text, utf16, wide};
 use index::{AppEntry, Usage};
 
-const CLASS: PCWSTR = w!("CassettaLauncher");
+const CLASS: PCWSTR = w!("RustToysLauncher");
 const WM_APP_INDEXED: u32 = WM_APP + 10;
 /// The catalogue is rebuilt in the background when the launcher opens after this long.
 const REINDEX_AFTER: Duration = Duration::from_secs(600);
@@ -192,7 +186,7 @@ impl Launcher {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                 CLASS,
-                w!("Cassetta"),
+                w!("RustToys Launcher"),
                 WS_POPUP,
                 0,
                 0,
@@ -227,10 +221,6 @@ impl Launcher {
         }
     }
 
-    pub fn set_max_rows(&mut self, rows: usize) {
-        self.max_rows = rows;
-    }
-
     pub fn toggle(&mut self) {
         let shown = unsafe { IsWindowVisible(self.hwnd).as_bool() && GetForegroundWindow() == self.hwnd };
         if shown {
@@ -249,7 +239,10 @@ impl Launcher {
             let _ = GetCursorPos(&mut pt);
             self.last_mouse = pt;
             let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let mut mi = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
             let _ = GetMonitorInfoW(mon, &mut mi);
             let (mut dx, mut dy) = (96, 96);
             let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
@@ -263,7 +256,15 @@ impl Launcher {
             let w = scale(WIDTH, self.dpi);
             let x = work.left + (work.right - work.left - w) / 2;
             let y = work.top + (work.bottom - work.top) / 5;
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, self.height(), SWP_SHOWWINDOW);
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                w,
+                self.height(),
+                SWP_SHOWWINDOW,
+            );
             let _ = SetForegroundWindow(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
             let _ = InvalidateRect(Some(self.hwnd), None, false);
@@ -459,7 +460,14 @@ impl Launcher {
                 }
                 Action::Shell(cmd) => {
                     let args = wide(&format!("/k {cmd}"));
-                    ShellExecuteW(None, verb, w!("cmd.exe"), PCWSTR(args.as_ptr()), None, SW_SHOWNORMAL);
+                    ShellExecuteW(
+                        None,
+                        verb,
+                        w!("cmd.exe"),
+                        PCWSTR(args.as_ptr()),
+                        None,
+                        SW_SHOWNORMAL,
+                    );
                 }
             }
         }
@@ -557,7 +565,12 @@ impl Launcher {
                 self.fonts.glyph,
                 SUBTLE,
                 &GLYPH_SEARCH.to_string(),
-                RECT { left: self.s(18), top: 0, right: self.s(50), bottom: input_h },
+                RECT {
+                    left: self.s(18),
+                    top: 0,
+                    right: self.s(50),
+                    bottom: input_h,
+                },
                 DT_CENTER | DT_VCENTER,
             );
             let text_left = self.s(58);
@@ -568,20 +581,34 @@ impl Launcher {
                     self.fonts.query,
                     SUBTLE,
                     "Cerca app, calcola 2+2, esegui > comando",
-                    RECT { left: text_left, top: 0, right: text_right, bottom: input_h },
+                    RECT {
+                        left: text_left,
+                        top: 0,
+                        right: text_right,
+                        bottom: input_h,
+                    },
                     DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
                 );
                 text_left
             } else {
                 let width = text_width(dc, self.fonts.query, &self.query);
                 // Keep the end of a long query (where the caret is) in view.
-                let align = if width > text_right - text_left { DT_RIGHT } else { DT_LEFT };
+                let align = if width > text_right - text_left {
+                    DT_RIGHT
+                } else {
+                    DT_LEFT
+                };
                 draw_text(
                     dc,
                     self.fonts.query,
                     TEXT,
                     &self.query,
-                    RECT { left: text_left, top: 0, right: text_right, bottom: input_h },
+                    RECT {
+                        left: text_left,
+                        top: 0,
+                        right: text_right,
+                        bottom: input_h,
+                    },
                     align | DT_VCENTER,
                 );
                 (text_left + width).min(text_right)
@@ -600,20 +627,39 @@ impl Launcher {
 
             // Results.
             if !self.items.is_empty() {
-                fill(dc, RECT { left: 0, top: input_h - 1, right: w, bottom: input_h }, LINE);
+                fill(
+                    dc,
+                    RECT {
+                        left: 0,
+                        top: input_h - 1,
+                        right: w,
+                        bottom: input_h,
+                    },
+                    LINE,
+                );
             }
             let row_h = self.s(ROW_H);
             let list_top = input_h + self.s(PAD);
             let end = (self.scroll + self.visible_rows()).min(self.items.len());
             for (slot, idx) in (self.scroll..end).enumerate() {
                 let top = list_top + slot as i32 * row_h;
-                let row = RECT { left: self.s(PAD), top, right: w - self.s(PAD), bottom: top + row_h };
+                let row = RECT {
+                    left: self.s(PAD),
+                    top,
+                    right: w - self.s(PAD),
+                    bottom: top + row_h,
+                };
                 if idx == self.selected {
                     round_rect(dc, row, self.s(6), SELECTED);
                     let mid = top + row_h / 2;
                     round_rect(
                         dc,
-                        RECT { left: row.left, top: mid - self.s(9), right: row.left + self.s(3), bottom: mid + self.s(9) },
+                        RECT {
+                            left: row.left,
+                            top: mid - self.s(9),
+                            right: row.left + self.s(3),
+                            bottom: mid + self.s(9),
+                        },
                         self.s(2),
                         ACCENT,
                     );
@@ -631,7 +677,12 @@ impl Launcher {
                         self.fonts.glyph,
                         TEXT,
                         &self.items[idx].glyph.to_string(),
-                        RECT { left: icon_x, top: icon_y, right: icon_x + self.s(ICON), bottom: icon_y + self.s(ICON) },
+                        RECT {
+                            left: icon_x,
+                            top: icon_y,
+                            right: icon_x + self.s(ICON),
+                            bottom: icon_y + self.s(ICON),
+                        },
                         DT_CENTER | DT_VCENTER,
                     ),
                 }
@@ -643,7 +694,12 @@ impl Launcher {
                     self.fonts.title,
                     TEXT,
                     &item.title,
-                    RECT { left: tl, top, right: row.right - self.s(12), bottom: split },
+                    RECT {
+                        left: tl,
+                        top,
+                        right: row.right - self.s(12),
+                        bottom: split,
+                    },
                     DT_LEFT | DT_BOTTOM | DT_END_ELLIPSIS,
                 );
                 draw_text(
@@ -651,7 +707,12 @@ impl Launcher {
                     self.fonts.subtitle,
                     SUBTLE,
                     item.subtitle,
-                    RECT { left: tl, top: split + self.s(1), right: row.right - self.s(12), bottom: top + row_h },
+                    RECT {
+                        left: tl,
+                        top: split + self.s(1),
+                        right: row.right - self.s(12),
+                        bottom: top + row_h,
+                    },
                     DT_LEFT | DT_TOP | DT_END_ELLIPSIS,
                 );
             }
@@ -665,7 +726,12 @@ impl Launcher {
                 let y = list_top + (track - thumb) * self.scroll as i32 / max_scroll;
                 round_rect(
                     dc,
-                    RECT { left: w - self.s(5), top: y, right: w - self.s(2), bottom: y + thumb },
+                    RECT {
+                        left: w - self.s(5),
+                        top: y,
+                        right: w - self.s(2),
+                        bottom: y + thumb,
+                    },
                     self.s(2),
                     LINE,
                 );
@@ -744,7 +810,9 @@ unsafe fn load_icon(id: &str, size: i32) -> Option<HBITMAP> {
     let path = wide(&format!("shell:AppsFolder\\{id}"));
     let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
     let factory: IShellItemImageFactory = item.cast().ok()?;
-    factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY).ok()
+    factory
+        .GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY)
+        .ok()
 }
 
 unsafe fn fill(dc: HDC, r: RECT, color: COLORREF) {
@@ -785,14 +853,89 @@ unsafe fn draw_bitmap(dc: HDC, bmp: HBITMAP, x: i32, y: i32, size: i32) {
     let src = CreateCompatibleDC(Some(dc));
     let old = SelectObject(src, bmp.into());
     let mut info = BITMAP::default();
-    GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut info as *mut _ as *mut _));
+    GetObjectW(
+        bmp.into(),
+        size_of::<BITMAP>() as i32,
+        Some(&mut info as *mut _ as *mut _),
+    );
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
         BlendFlags: 0,
         SourceConstantAlpha: 255,
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
-    let _ = AlphaBlend(dc, x, y, size, size, src, 0, 0, info.bmWidth, info.bmHeight.abs(), blend);
+    let _ = AlphaBlend(
+        dc,
+        x,
+        y,
+        size,
+        size,
+        src,
+        0,
+        0,
+        info.bmWidth,
+        info.bmHeight.abs(),
+        blend,
+    );
     SelectObject(src, old);
     let _ = DeleteDC(src);
+}
+
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        unsafe {
+            // Detach first so no message reaches a half-dropped launcher.
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            let _ = DestroyWindow(self.hwnd);
+        }
+        self.fonts.delete();
+        for bmp in self.icons.drain().filter_map(|(_, b)| b) {
+            unsafe {
+                let _ = DeleteObject(bmp.into());
+            }
+        }
+    }
+}
+
+/// The launcher as a RustToys module: the window and the app catalogue exist only
+/// while the module is enabled.
+#[derive(Default)]
+pub struct LauncherModule {
+    launcher: Option<Box<Launcher>>,
+}
+
+impl crate::modules::Module for LauncherModule {
+    fn id(&self) -> &'static str {
+        "launcher"
+    }
+    fn name(&self) -> &'static str {
+        "Launcher"
+    }
+    fn description(&self) -> &'static str {
+        "Cerca e apri app, fai calcoli al volo, esegui comandi con >"
+    }
+    fn glyph(&self) -> char {
+        GLYPH_SEARCH
+    }
+    fn default_hotkey(&self) -> Option<&'static str> {
+        Some("Alt+Space")
+    }
+    fn default_options(&self, cfg: &mut crate::config::Config) {
+        cfg.set_default("launcher.max_rows", 8);
+    }
+    fn enable(&mut self, cfg: &crate::config::Config) {
+        let rows = cfg.usize("launcher.max_rows", 8).clamp(1, 20);
+        self.launcher = Some(Launcher::new(rows));
+    }
+    fn disable(&mut self) {
+        self.launcher = None;
+    }
+    fn activate(&mut self) {
+        if let Some(l) = &mut self.launcher {
+            l.toggle();
+        }
+    }
+    fn in_tray(&self) -> bool {
+        true
+    }
 }

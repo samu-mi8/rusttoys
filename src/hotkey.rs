@@ -50,6 +50,35 @@ fn key_code(key: &str) -> Option<u32> {
     })
 }
 
+/// Display name of a virtual key that `parse` understands, e.g. `0x20 -> "Space"`.
+pub fn key_name(vk: u32) -> Option<String> {
+    Some(match vk {
+        0x30..=0x39 | 0x41..=0x5A => char::from_u32(vk)?.to_string(),
+        0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
+        0x20 => "Space".into(),
+        0x0D => "Enter".into(),
+        0x09 => "Tab".into(),
+        0x1B => "Esc".into(),
+        0xC0 => "Backquote".into(),
+        _ => return None,
+    })
+}
+
+/// Canonical text for a combination, in the order Win, Ctrl, Alt, Shift.
+pub fn format(win: bool, ctrl: bool, alt: bool, shift: bool, vk: u32) -> Option<String> {
+    let mut parts = Vec::new();
+    for (on, name) in [(win, "Win"), (ctrl, "Ctrl"), (alt, "Alt"), (shift, "Shift")] {
+        if on {
+            parts.push(name.to_string());
+        }
+    }
+    if parts.is_empty() {
+        return None; // a global hotkey without modifiers would swallow normal typing
+    }
+    parts.push(key_name(vk)?);
+    Some(parts.join("+"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -61,6 +90,15 @@ mod tests {
         assert_eq!(h.mods, MOD_ALT | MOD_NOREPEAT);
         assert_eq!(parse("ctrl + shift + f2").unwrap().vk, 0x71);
         assert_eq!(parse("Win+r").unwrap().vk, b'R' as u32);
+    }
+
+    #[test]
+    fn format_round_trips() {
+        let text = format(true, true, false, false, b'T' as u32).unwrap();
+        assert_eq!(text, "Win+Ctrl+T");
+        assert_eq!(parse(&text).unwrap().vk, b'T' as u32);
+        assert_eq!(format(false, false, false, false, b'T' as u32), None);
+        assert_eq!(format(false, false, true, false, 0x20).unwrap(), "Alt+Space");
     }
 
     #[test]

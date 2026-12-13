@@ -1,4 +1,4 @@
-//! Cassetta: a lightweight suite of Windows utilities.
+//! RustToys: a lightweight suite of Windows utilities.
 //!
 //! One native process hosts every module. The host owns a hidden window that receives
 //! global hotkeys, tray events and single-instance requests, then hands them to modules.
@@ -9,79 +9,293 @@
 mod autostart;
 mod config;
 mod hotkey;
-mod launcher;
+mod modules;
+mod settings;
 mod tray;
 mod util;
 
+use std::sync::atomic::{AtomicIsize, Ordering};
+
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::HiDpi::{
-    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    FindWindowW, GetMessageW, GetWindowLongPtrW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetWindowLongPtrW, TranslateMessage,
-    ASFW_ANY, CREATESTRUCTW, GWLP_USERDATA, MSG, SW_SHOWNORMAL, WINDOW_STYLE,
-    WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NCCREATE, WM_RBUTTONUP,
-    WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+    GetMessageW, GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SendMessageW, SetWindowLongPtrW, TranslateMessage, ASFW_ANY, CREATESTRUCTW, GWLP_USERDATA, MSG,
+    WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NCCREATE,
+    WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
 };
 
-use launcher::Launcher;
-use util::wide;
+use config::Config;
+use modules::Module;
+use tray::MenuEntry;
 
-const HOST_CLASS: PCWSTR = w!("CassettaHost");
+const HOST_CLASS: PCWSTR = w!("RustToysHost");
 const WM_APP_TRAY: u32 = WM_APP + 1;
-/// Sent by a second instance: "the user started me again, show the launcher".
+/// Sent by a second instance: "the user started me again, show the Settings".
 const WM_APP_ACTIVATE: u32 = WM_APP + 2;
-const HOTKEY_LAUNCHER: i32 = 1;
+/// `lParam` is a `Box<(String, String)>`: title and text of a notification.
+const WM_APP_NOTIFY: u32 = WM_APP + 3;
+pub const WM_APP_SETTINGS_CLOSED: u32 = WM_APP + 4;
 
-struct Host {
-    hwnd: HWND,
+/// `COPYDATASTRUCT::dwData` tag for "activate this module".
+const COPYDATA_RUN: usize = 0x5255_4E31; // "RUN1"
+
+const CMD_SETTINGS: usize = 1;
+const CMD_AUTOSTART: usize = 2;
+const CMD_RELOAD: usize = 3;
+const CMD_EXIT: usize = 9;
+const CMD_ACTIVATE: usize = 100; // + module index
+const CMD_TOGGLE: usize = 200; // + module index
+
+static HOST_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Shows a tray notification. Callable from any thread.
+pub fn notify(title: &str, text: &str) {
+    let hwnd = HOST_HWND.load(Ordering::Relaxed);
+    if hwnd == 0 {
+        return;
+    }
+    let payload = Box::new((title.to_string(), text.to_string()));
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(hwnd as *mut _)),
+            WM_APP_NOTIFY,
+            WPARAM(0),
+            LPARAM(Box::into_raw(payload) as isize),
+        );
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum HotkeyStatus {
+    /// Module off, or no hotkey.
+    Off,
+    Ok,
+    /// Another program registered the same combination.
+    Busy,
+    Invalid,
+}
+
+pub struct Slot {
+    pub module: Box<dyn Module>,
+    pub enabled: bool,
+    pub hotkey: Option<String>,
+    pub status: HotkeyStatus,
+}
+
+pub struct Host {
+    pub hwnd: HWND,
+    pub slots: Vec<Slot>,
+    cfg: Config,
     tray: Option<tray::Tray>,
-    launcher: Box<Launcher>,
+    settings: Option<Box<settings::Settings>>,
     taskbar_created: u32,
+    hotkeys_suspended: bool,
 }
 
 impl Host {
-    fn apply_config(&mut self) {
-        let cfg = config::load();
-        self.launcher.set_max_rows(cfg.launcher_max_rows);
+    /// Reads the configuration, starts the enabled modules, registers their hotkeys.
+    fn start_modules(&mut self) {
+        self.cfg = Config::load();
+        for module in modules::all() {
+            let id = module.id();
+            module.default_options(&mut self.cfg);
+            let enabled = self.cfg.bool(&format!("{id}.enabled"), module.default_enabled());
+            self.cfg.set(&format!("{id}.enabled"), enabled);
+            let hotkey = module
+                .default_hotkey()
+                .map(|d| self.cfg.str(&format!("{id}.hotkey"), d));
+            if let Some(h) = &hotkey {
+                self.cfg.set(&format!("{id}.hotkey"), h);
+            }
+            self.slots.push(Slot {
+                module,
+                enabled,
+                hotkey,
+                status: HotkeyStatus::Off,
+            });
+        }
+        self.cfg.save();
+        for i in 0..self.slots.len() {
+            if self.slots[i].enabled {
+                self.slots[i].module.enable(&self.cfg);
+            }
+            self.register(i);
+        }
+        self.report_hotkey_problems();
+    }
+
+    fn stop_modules(&mut self) {
+        for i in 0..self.slots.len() {
+            self.unregister(i);
+            if self.slots[i].enabled {
+                self.slots[i].module.disable();
+            }
+        }
+        self.slots.clear();
+    }
+
+    /// "Ricarica impostazioni": the file may have been edited by hand.
+    fn reload(&mut self) {
+        self.stop_modules();
+        self.start_modules();
+        self.refresh_settings();
+    }
+
+    fn unregister(&mut self, i: usize) {
         unsafe {
-            let _ = UnregisterHotKey(Some(self.hwnd), HOTKEY_LAUNCHER);
-            let problem = match hotkey::parse(&cfg.launcher_hotkey) {
-                Some(hk) => RegisterHotKey(Some(self.hwnd), HOTKEY_LAUNCHER, hk.mods, hk.vk)
-                    .is_err()
-                    .then_some("è già usata da un altro programma"),
-                None => Some("non è valida"),
-            };
-            if let (Some(problem), Some(tray)) = (problem, &self.tray) {
-                tray.notify(
-                    "Scorciatoia del launcher non attiva",
-                    &format!(
-                        "\"{}\" {problem}. Cambiala in config.ini e scegli \"Ricarica impostazioni\".                          Intanto il launcher si apre dall'icona nel tray.",
-                        cfg.launcher_hotkey
-                    ),
-                );
+            let _ = UnregisterHotKey(Some(self.hwnd), i as i32 + 1);
+        }
+    }
+
+    fn register(&mut self, i: usize) {
+        self.unregister(i);
+        let slot = &mut self.slots[i];
+        slot.status = match (&slot.hotkey, slot.enabled, self.hotkeys_suspended) {
+            (Some(text), true, false) => match hotkey::parse(text) {
+                Some(hk) => unsafe {
+                    if RegisterHotKey(Some(self.hwnd), i as i32 + 1, hk.mods, hk.vk).is_ok() {
+                        HotkeyStatus::Ok
+                    } else {
+                        HotkeyStatus::Busy
+                    }
+                },
+                None => HotkeyStatus::Invalid,
+            },
+            // While the Settings window records a new combination, keep the old one
+            // registered as "fine" so the list does not flash red.
+            (Some(_), true, true) => slot.status,
+            _ => HotkeyStatus::Off,
+        };
+    }
+
+    fn report_hotkey_problems(&self) {
+        let problems: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|s| matches!(s.status, HotkeyStatus::Busy | HotkeyStatus::Invalid))
+            .map(|s| format!("{} ({})", s.module.name(), s.hotkey.as_deref().unwrap_or("")))
+            .collect();
+        if !problems.is_empty() {
+            notify(
+                "Alcune scorciatoie non sono attive",
+                &format!(
+                    "{}: già usate da un altro programma. Cambiale dalle Impostazioni di RustToys.",
+                    problems.join(", ")
+                ),
+            );
+        }
+    }
+
+    pub fn set_enabled(&mut self, i: usize, on: bool) {
+        if self.slots[i].enabled == on {
+            return;
+        }
+        if on {
+            self.slots[i].module.enable(&self.cfg);
+        } else {
+            self.slots[i].module.disable();
+        }
+        self.slots[i].enabled = on;
+        let id = self.slots[i].module.id();
+        self.cfg.set(&format!("{id}.enabled"), on);
+        self.cfg.save();
+        self.register(i);
+        self.refresh_settings();
+    }
+
+    pub fn set_hotkey(&mut self, i: usize, text: String) {
+        let id = self.slots[i].module.id();
+        self.cfg.set(&format!("{id}.hotkey"), &text);
+        self.cfg.save();
+        self.slots[i].hotkey = Some(text);
+        self.register(i);
+        self.refresh_settings();
+    }
+
+    /// Frees every hotkey while the Settings window records a new combination, so the
+    /// user can press the current one too.
+    pub fn suspend_hotkeys(&mut self) {
+        self.hotkeys_suspended = true;
+        for i in 0..self.slots.len() {
+            self.unregister(i);
+        }
+    }
+
+    pub fn resume_hotkeys(&mut self) {
+        self.hotkeys_suspended = false;
+        for i in 0..self.slots.len() {
+            self.register(i);
+        }
+        self.refresh_settings();
+    }
+
+    /// Activates a module by id, as its hotkey would. Unknown or disabled: a notification.
+    fn run_module(&mut self, id: &str) {
+        match self.slots.iter_mut().find(|s| s.module.id() == id) {
+            Some(slot) if slot.enabled => slot.module.activate(),
+            Some(slot) => notify("RustToys", &format!("{} è disattivato.", slot.module.name())),
+            None => notify("RustToys", &format!("Modulo sconosciuto: \"{id}\".")),
+        }
+    }
+
+    fn refresh_settings(&self) {
+        if let Some(s) = &self.settings {
+            s.refresh();
+        }
+    }
+
+    fn open_settings(&mut self) {
+        match &self.settings {
+            Some(s) => s.bring_to_front(),
+            None => {
+                let host: *mut Host = self;
+                self.settings = settings::Settings::open(host);
             }
         }
     }
 
     fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
         match msg {
-            WM_HOTKEY if wp.0 as i32 == HOTKEY_LAUNCHER => self.launcher.toggle(),
-            WM_APP_ACTIVATE => self.launcher.show(),
+            WM_HOTKEY => {
+                let i = wp.0.wrapping_sub(1);
+                if let Some(slot) = self.slots.get_mut(i).filter(|s| s.enabled) {
+                    slot.module.activate();
+                }
+            }
+            WM_APP_ACTIVATE => self.open_settings(),
+            WM_COPYDATA => {
+                // `rusttoys.exe --run <module>` from a second instance.
+                let data = unsafe { &*(lp.0 as *const COPYDATASTRUCT) };
+                if data.dwData == COPYDATA_RUN && !data.lpData.is_null() {
+                    let bytes =
+                        unsafe { std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
+                    self.run_module(&String::from_utf8_lossy(bytes));
+                }
+                return Some(LRESULT(1));
+            }
+            WM_APP_NOTIFY => {
+                let payload = unsafe { Box::from_raw(lp.0 as *mut (String, String)) };
+                if let Some(t) = &self.tray {
+                    t.notify(&payload.0, &payload.1);
+                }
+            }
+            WM_APP_SETTINGS_CLOSED => self.settings = None,
             WM_APP_TRAY => match lp.0 as u32 {
-                WM_LBUTTONUP => self.launcher.show(),
+                WM_LBUTTONUP => self.open_settings(),
                 WM_RBUTTONUP | WM_CONTEXTMENU => self.on_menu(),
                 _ => {}
             },
             WM_DESTROY => {
+                self.settings = None;
+                self.stop_modules();
                 if let Some(t) = &self.tray {
                     t.remove();
                 }
@@ -98,19 +312,48 @@ impl Host {
     }
 
     fn on_menu(&mut self) {
-        match tray::show_menu(self.hwnd, autostart::is_enabled()) {
-            tray::CMD_OPEN_LAUNCHER => self.launcher.show(),
-            tray::CMD_AUTOSTART => autostart::set_enabled(!autostart::is_enabled()),
-            tray::CMD_OPEN_CONFIG => {
-                let dir = wide(&config::dir().display().to_string());
-                unsafe {
-                    ShellExecuteW(None, w!("open"), PCWSTR(dir.as_ptr()), None, None, SW_SHOWNORMAL);
-                }
+        let mut entries = vec![
+            MenuEntry::item(CMD_SETTINGS, "Impostazioni", false),
+            MenuEntry::Separator,
+        ];
+        for (i, slot) in self.slots.iter().enumerate().filter(|(_, s)| s.module.in_tray()) {
+            entries.push(match &slot.hotkey {
+                // Modules with a hotkey are actions; the others are on/off modes.
+                Some(hk) if slot.enabled => MenuEntry::item(
+                    CMD_ACTIVATE + i,
+                    &format!("{}\t{}", slot.module.name(), hk),
+                    false,
+                ),
+                Some(_) => continue,
+                None => MenuEntry::item(CMD_TOGGLE + i, slot.module.name(), slot.enabled),
+            });
+        }
+        entries.extend([
+            MenuEntry::Separator,
+            MenuEntry::item(CMD_AUTOSTART, "Avvia con Windows", autostart::is_enabled()),
+            MenuEntry::item(CMD_RELOAD, "Ricarica impostazioni", false),
+            MenuEntry::Separator,
+            MenuEntry::item(CMD_EXIT, "Esci", false),
+        ]);
+        match tray::show_menu(self.hwnd, &entries) {
+            CMD_SETTINGS => self.open_settings(),
+            CMD_AUTOSTART => {
+                autostart::set_enabled(!autostart::is_enabled());
+                self.refresh_settings();
             }
-            tray::CMD_RELOAD => self.apply_config(),
-            tray::CMD_EXIT => unsafe {
+            CMD_RELOAD => self.reload(),
+            CMD_EXIT => unsafe {
                 let _ = DestroyWindow(self.hwnd);
             },
+            c if (CMD_ACTIVATE..CMD_TOGGLE).contains(&c) => {
+                if let Some(slot) = self.slots.get_mut(c - CMD_ACTIVATE) {
+                    slot.module.activate();
+                }
+            }
+            c if c >= CMD_TOGGLE && c - CMD_TOGGLE < self.slots.len() => {
+                let i = c - CMD_TOGGLE;
+                self.set_enabled(i, !self.slots[i].enabled);
+            }
             _ => {}
         }
     }
@@ -134,12 +377,37 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-        // Single instance: a second launch just opens the running launcher.
-        let _mutex = CreateMutexW(None, true, w!("Local\\CassettaSingleInstance"));
+        // `--run <module>` activates a module (for Stream Deck, AutoHotkey, shortcuts...).
+        let args: Vec<String> = std::env::args().collect();
+        let run = match args.get(1).map(String::as_str) {
+            Some("--run") => args.get(2).cloned(),
+            _ => None,
+        };
+
+        // Single instance: launching again opens the Settings (or runs the module) in the
+        // running one.
+        let _mutex = CreateMutexW(None, true, w!("Local\\RustToysSingleInstance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(existing) = FindWindowW(HOST_CLASS, PCWSTR::null()) {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
-                let _ = PostMessageW(Some(existing), WM_APP_ACTIVATE, WPARAM(0), LPARAM(0));
+                match &run {
+                    Some(id) => {
+                        let data = COPYDATASTRUCT {
+                            dwData: COPYDATA_RUN,
+                            cbData: id.len() as u32,
+                            lpData: id.as_ptr() as *mut _,
+                        };
+                        SendMessageW(
+                            existing,
+                            WM_COPYDATA,
+                            None,
+                            Some(LPARAM(&data as *const _ as isize)),
+                        );
+                    }
+                    None => {
+                        let _ = PostMessageW(Some(existing), WM_APP_ACTIVATE, WPARAM(0), LPARAM(0));
+                    }
+                }
             }
             return;
         }
@@ -159,16 +427,19 @@ fn main() {
 
         let mut host = Box::new(Host {
             hwnd: HWND::default(),
+            slots: Vec::new(),
+            cfg: Config::default(),
             tray: None,
-            launcher: Launcher::new(config::Config::default().launcher_max_rows),
+            settings: None,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            hotkeys_suspended: false,
         });
         // A hidden top-level window (not message-only): it must receive the
         // TaskbarCreated broadcast and be findable by a second instance.
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             HOST_CLASS,
-            w!("Cassetta"),
+            w!("RustToys"),
             WINDOW_STYLE(0),
             0,
             0,
@@ -181,8 +452,17 @@ fn main() {
         )
         .expect("host window");
         host.hwnd = hwnd;
+        HOST_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
         host.tray = Some(tray::Tray::new(hwnd, WM_APP_TRAY));
-        host.apply_config();
+        host.start_modules();
+
+        if let Some(id) = &run {
+            host.run_module(id);
+        } else if !config::path().with_file_name("seen").exists() {
+            // First run: show what RustToys is and what it can do.
+            let _ = std::fs::write(config::path().with_file_name("seen"), "");
+            host.open_settings();
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

@@ -8,12 +8,10 @@ use windows::Win32::System::Registry::{
 use crate::util::wide;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const VALUE: PCWSTR = w!("Cassetta");
+const VALUE: PCWSTR = w!("RustToys");
 
 pub fn is_enabled() -> bool {
-    unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, VALUE, RRF_RT_REG_SZ, None, None, None).is_ok()
-    }
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, VALUE, RRF_RT_REG_SZ, None, None, None).is_ok() }
 }
 
 pub fn set_enabled(on: bool) {

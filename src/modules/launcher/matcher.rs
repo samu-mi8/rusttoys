@@ -35,7 +35,9 @@ pub fn score(q: &str, name: &str, name_initials: &str) -> u32 {
     if name.starts_with(q) {
         return 900 - (name.len() - q.len()).min(100) as u32;
     }
-    let words = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    let words = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty());
     if words.into_iter().any(|w| w.starts_with(q)) {
         return 700 - (name.len() - q.len()).min(100) as u32;
     }
