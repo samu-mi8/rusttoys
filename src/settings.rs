@@ -5,18 +5,15 @@
 //! it frees its window, fonts and icons.
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush,
-    DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, GetMonitorInfoW, GetStockObject,
-    GetTextExtentPoint32W, InvalidateRect, MonitorFromPoint, RoundRect, SelectObject, SetBkMode,
-    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_CENTER,
-    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HDC,
-    HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID,
-    SRCCOPY, TRANSPARENT,
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject,
+    Ellipse, EndPaint, GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromPoint, SelectObject,
+    SetBkMode, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HDC, HFONT,
+    MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_PEN, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -34,7 +31,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
-use crate::util::{app_icon, private_memory_mb, rgb, scale, utf16, wide};
+use crate::ui::{
+    draw_text, fill, font, round_rect, text_width, ACCENT, ACCENT_TEXT, BG, CARD, CHIP, CHIP_HOVER, DANGER,
+    SUBTLE, TEXT,
+};
+use crate::util::{app_icon, private_memory_mb, scale, wide};
 use crate::{autostart, config, hotkey, Host, HotkeyStatus, WM_APP_SETTINGS_CLOSED};
 
 const CLASS: PCWSTR = w!("RustToysSettings");
@@ -43,21 +44,12 @@ const CLASS: PCWSTR = w!("RustToysSettings");
 const WIDTH: i32 = 760;
 const MARGIN: i32 = 24;
 const HEADER: i32 = 112;
-const CARD_H: i32 = 76;
+const CARD_H: i32 = 64;
 const GAP: i32 = 8;
 const FOOTER: i32 = 56;
 const TOGGLE_W: i32 = 44;
 const TOGGLE_H: i32 = 22;
 const CHIP_H: i32 = 30;
-
-const BG: COLORREF = rgb(0x20, 0x20, 0x20);
-const CARD: COLORREF = rgb(0x2B, 0x2B, 0x2B);
-const CHIP: COLORREF = rgb(0x3A, 0x3A, 0x3A);
-const TEXT: COLORREF = rgb(0xF2, 0xF2, 0xF2);
-const SUBTLE: COLORREF = rgb(0x9E, 0x9E, 0x9E);
-const ACCENT: COLORREF = rgb(0x60, 0xCD, 0xFF);
-const ACCENT_TEXT: COLORREF = rgb(0x00, 0x1A, 0x28);
-const DANGER: COLORREF = rgb(0xFF, 0x99, 0xA4);
 
 #[derive(Clone, Copy, PartialEq)]
 enum Hit {
@@ -84,24 +76,7 @@ struct Fonts {
 
 impl Fonts {
     fn new(dpi: u32) -> Self {
-        let f = |px: i32, weight: u32, face: PCWSTR| unsafe {
-            CreateFontW(
-                -scale(px, dpi),
-                0,
-                0,
-                0,
-                weight as i32,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                0,
-                face,
-            )
-        };
+        let f = |px: i32, weight: u32, face: PCWSTR| font(px, weight, face, dpi);
         Self {
             title: f(28, FW_SEMIBOLD.0, w!("Segoe UI")),
             name: f(15, FW_SEMIBOLD.0, w!("Segoe UI")),
@@ -501,9 +476,9 @@ impl Settings {
                     slot.module.name(),
                     RECT {
                         left: tl,
-                        top: l.card.top + self.s(14),
+                        top: l.card.top + self.s(10),
                         right: tr,
-                        bottom: l.card.top + self.s(38),
+                        bottom: l.card.top + self.s(33),
                     },
                     DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
                 );
@@ -525,9 +500,9 @@ impl Settings {
                     desc,
                     RECT {
                         left: tl,
-                        top: l.card.top + self.s(40),
+                        top: l.card.top + self.s(33),
                         right: tr,
-                        bottom: l.card.top + self.s(60),
+                        bottom: l.card.top + self.s(54),
                     },
                     DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
                 );
@@ -535,11 +510,7 @@ impl Settings {
                 if let (Some(chip), Some(text)) = (l.chip, self.chip_text(i)) {
                     let recording = self.capture == Some(i);
                     let hovered = self.hover == Hit::Chip(i);
-                    let bg = if hovered && !recording {
-                        rgb(0x45, 0x45, 0x45)
-                    } else {
-                        CHIP
-                    };
+                    let bg = if hovered && !recording { CHIP_HOVER } else { CHIP };
                     round_rect(dc, chip, self.s(6), bg, recording.then_some(ACCENT));
                     let color = match slot.status {
                         _ if recording => ACCENT,
@@ -705,40 +676,4 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
     }
     DefWindowProcW(hwnd, msg, wp, lp)
-}
-
-unsafe fn fill(dc: HDC, r: RECT, c: COLORREF) {
-    let b = CreateSolidBrush(c);
-    FillRect(dc, &r, b);
-    let _ = DeleteObject(b.into());
-}
-
-/// Filled rounded rectangle, optionally with a 1 px border of another colour.
-unsafe fn round_rect(dc: HDC, r: RECT, radius: i32, fill_color: COLORREF, border: Option<COLORREF>) {
-    let brush = CreateSolidBrush(fill_color);
-    let pen = CreatePen(PS_SOLID, 1, border.unwrap_or(fill_color));
-    let ob = SelectObject(dc, brush.into());
-    let op = SelectObject(dc, pen.into());
-    let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
-    SelectObject(dc, ob);
-    SelectObject(dc, op);
-    let _ = DeleteObject(brush.into());
-    let _ = DeleteObject(pen.into());
-}
-
-unsafe fn draw_text(dc: HDC, font: HFONT, color: COLORREF, s: &str, mut r: RECT, fmt: DRAW_TEXT_FORMAT) {
-    SelectObject(dc, font.into());
-    SetTextColor(dc, color);
-    let mut t = utf16(s);
-    DrawTextW(dc, &mut t, &mut r, fmt | DT_SINGLELINE | DT_NOPREFIX);
-}
-
-fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
-    unsafe {
-        SelectObject(dc, font.into());
-        let t = utf16(s);
-        let mut size = windows::Win32::Foundation::SIZE::default();
-        let _ = GetTextExtentPoint32W(dc, &t, &mut size);
-        size.cx
-    }
 }

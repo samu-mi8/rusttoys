@@ -6,7 +6,10 @@
 pub mod always_on_top;
 pub mod awake;
 pub mod color_picker;
+pub mod file_locksmith;
+pub mod find_my_mouse;
 pub mod launcher;
+pub mod plain_paste;
 pub mod text_extractor;
 
 use crate::config::Config;
@@ -33,6 +36,10 @@ pub trait Module {
     fn disable(&mut self);
     /// The hotkey (or a tray click) was used.
     fn activate(&mut self) {}
+    /// `rusttoys.exe --run <id> <arg>`: activation with an argument (a path, for example).
+    fn activate_with(&mut self, _arg: &str) {
+        self.activate();
+    }
     /// Whether the tray menu offers this module as a one-click action.
     fn in_tray(&self) -> bool {
         false
@@ -46,6 +53,9 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(always_on_top::AlwaysOnTop::default()),
         Box::new(color_picker::ColorPicker::default()),
         Box::new(text_extractor::TextExtractor),
+        Box::new(plain_paste::PlainPaste),
+        Box::new(find_my_mouse::FindMyMouse),
+        Box::new(file_locksmith::FileLocksmith),
         Box::new(awake::Awake),
     ]
 }

@@ -12,6 +12,7 @@ mod hotkey;
 mod modules;
 mod settings;
 mod tray;
+mod ui;
 mod util;
 
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -238,9 +239,12 @@ impl Host {
     }
 
     /// Activates a module by id, as its hotkey would. Unknown or disabled: a notification.
-    fn run_module(&mut self, id: &str) {
+    fn run_module(&mut self, id: &str, arg: Option<&str>) {
         match self.slots.iter_mut().find(|s| s.module.id() == id) {
-            Some(slot) if slot.enabled => slot.module.activate(),
+            Some(slot) if slot.enabled => match arg {
+                Some(arg) => slot.module.activate_with(arg),
+                None => slot.module.activate(),
+            },
             Some(slot) => notify("RustToys", &format!("{} è disattivato.", slot.module.name())),
             None => notify("RustToys", &format!("Modulo sconosciuto: \"{id}\".")),
         }
@@ -272,12 +276,15 @@ impl Host {
             }
             WM_APP_ACTIVATE => self.open_settings(),
             WM_COPYDATA => {
-                // `rusttoys.exe --run <module>` from a second instance.
+                // `rusttoys.exe --run <module> [arg]` from a second instance: "module\0arg".
                 let data = unsafe { &*(lp.0 as *const COPYDATASTRUCT) };
                 if data.dwData == COPYDATA_RUN && !data.lpData.is_null() {
                     let bytes =
                         unsafe { std::slice::from_raw_parts(data.lpData as *const u8, data.cbData as usize) };
-                    self.run_module(&String::from_utf8_lossy(bytes));
+                    let text = String::from_utf8_lossy(bytes);
+                    let mut parts = text.splitn(2, '\0');
+                    let id = parts.next().unwrap_or_default();
+                    self.run_module(id, parts.next());
                 }
                 return Some(LRESULT(1));
             }
@@ -377,12 +384,14 @@ fn main() {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-        // `--run <module>` activates a module (for Stream Deck, AutoHotkey, shortcuts...).
+        // `--run <module> [arg]` activates a module (for Stream Deck, AutoHotkey, shortcuts,
+        // Explorer's context menu...).
         let args: Vec<String> = std::env::args().collect();
         let run = match args.get(1).map(String::as_str) {
             Some("--run") => args.get(2).cloned(),
             _ => None,
         };
+        let run_arg = run.as_ref().and(args.get(3).cloned());
 
         // Single instance: launching again opens the Settings (or runs the module) in the
         // running one.
@@ -392,10 +401,14 @@ fn main() {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
                 match &run {
                     Some(id) => {
+                        let payload = match &run_arg {
+                            Some(arg) => format!("{id}\0{arg}"),
+                            None => id.clone(),
+                        };
                         let data = COPYDATASTRUCT {
                             dwData: COPYDATA_RUN,
-                            cbData: id.len() as u32,
-                            lpData: id.as_ptr() as *mut _,
+                            cbData: payload.len() as u32,
+                            lpData: payload.as_ptr() as *mut _,
                         };
                         SendMessageW(
                             existing,
@@ -457,7 +470,7 @@ fn main() {
         host.start_modules();
 
         if let Some(id) = &run {
-            host.run_module(id);
+            host.run_module(id, run_arg.as_deref());
         } else if !config::path().with_file_name("seen").exists() {
             // First run: show what RustToys is and what it can do.
             let _ = std::fs::write(config::path().with_file_name("seen"), "");

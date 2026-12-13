@@ -3,11 +3,11 @@
 A PowerToys-style suite of Windows utilities, written in Rust to stay out of the way:
 **one native process, no .NET, no WebView, no GPU, zero CPU while idle.**
 
-| | RustToys 0.1 (5 modules) | PowerToys |
+| | RustToys 0.2 (8 modules) | PowerToys |
 |---|---|---|
 | Processes | 1 | one per module, plus helpers (11 on the dev machine) |
-| Executable | ~500 KB, no installer | hundreds of MB installed |
-| Private memory | ~8 MB at start, ~9–11 MB after use | Command Palette alone ~60 MB |
+| Executable | ~560 KB, no installer | hundreds of MB installed |
+| Private memory | ~5–8 MB idle, ~9–13 MB while a tool is open | Command Palette alone ~60 MB |
 | CPU while idle | 0 (blocked in `GetMessageW`) | background timers and services |
 
 Measured on Windows 11 with the release build. Working set is higher (~25–50 MB) because it
@@ -17,10 +17,13 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 
 | Module | Default hotkey | What it does |
 |---|---|---|
-| **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), inline calculator, `> command` runner |
+| **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator, `> command` runner |
 | **Always On Top** | `Win+Ctrl+T` | Pins the active window above all others and outlines it; press again to unpin |
 | **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX or RGB) |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
+| **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
+| **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
+| **File Locksmith** | — | Explorer context menu "Chi sta usando questo file?": lists the processes holding a file or folder, and ends them |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
 The **Settings** window (tray icon click, or start `rusttoys.exe` again) lists every
@@ -32,6 +35,9 @@ to change it. Hotkeys taken by another program are shown in red.
 - Ranking: exact name > prefix > word prefix > initials (`vsc` → Visual Studio Code) >
   substring > tight subsequence, plus a boost for apps you launch often. Accents ignored.
 - Empty query shows your most used apps.
+- Open windows appear among the results (just below apps that match as well), found by
+  title or program name; `<` lists only windows, front to back, and `< chrome` filters them.
+  `Enter` brings the window to the front, restoring it if minimized.
 - Calculator: `(2+3)*4,5` → `= 22,5`; `Enter` copies. `+ - * / % ^`, parentheses, `pi`, `e`,
   `sqrt sin cos tan ln log abs round floor ceil`.
 - Keys: `↑ ↓ PgUp PgDn`, `Enter` opens, `Ctrl+Shift+Enter` as administrator, `Esc` clears
@@ -42,11 +48,27 @@ to change it. Hotkeys taken by another program are shown in red.
 Arrow keys move the cursor by one pixel, `Enter`/`Space` or a click copies, right click or
 `Esc` (or the hotkey again) cancels. The click is swallowed, so nothing underneath reacts.
 
+### File Locksmith details
+
+While enabled, the module adds a per-user entry (HKCU, no admin rights) to the context
+menu of files and folders; disabling it removes the entry. On Windows 11 it sits under
+"Show more options". The lookup uses the Restart Manager (the API installers use for
+"close these apps") on the file, or on every file inside a folder (up to 20,000), plus the
+programs started from inside the folder. "Termina" ends a process after checking its PID
+was not reused; processes of other users or elevated ones need RustToys run as
+administrator. Selecting several items in Explorer gathers them in one window.
+
+### Paste As Plain Text details
+
+The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) and sends
+`Ctrl+V` once the hotkey's modifiers are released, so the target app sees a clean paste.
+
 ## Automation
 
-`rusttoys.exe --run <module>` activates a module in the running instance, as its hotkey
-would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
-`launcher`, `always_on_top`, `color_picker`, `text_extractor`.
+`rusttoys.exe --run <module> [argument]` activates a module in the running instance, as
+its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
+`launcher`, `always_on_top`, `color_picker`, `text_extractor`, `plain_paste`,
+`find_my_mouse`, `file_locksmith` (takes a path: `--run file_locksmith "C:\file.txt"`).
 
 ## Design
 
@@ -68,11 +90,13 @@ src/
   settings.rs        Settings window
   config.rs          INI load/save
   hotkey.rs          "Win+Ctrl+T" <-> RegisterHotKey
+  ui.rs              shared GDI drawing helpers and palette
   tray.rs, autostart.rs, util.rs
   modules/
     mod.rs           Module trait + list
-    launcher/        app index, matcher, calculator, UI
+    launcher/        app index, open windows, matcher, calculator, UI
     always_on_top.rs color_picker.rs text_extractor.rs awake.rs
+    plain_paste.rs find_my_mouse.rs file_locksmith.rs
 ```
 
 ### Adding a module
@@ -115,5 +139,4 @@ OneDrive with `CARGO_TARGET_DIR`.
 ## Roadmap
 
 Clipboard history, FancyZones-like window layouts, keyboard remapping, image resizer,
-"what is locking this file", mouse utilities (find my mouse, highlighter), Peek-style
-quick preview.
+mouse highlighter, Peek-style quick preview.

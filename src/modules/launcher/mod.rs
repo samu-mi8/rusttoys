@@ -6,17 +6,18 @@
 mod calc;
 mod index;
 mod matcher;
+mod windows;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Dwm::{
+use ::windows::core::{w, Interface, PCWSTR};
+use ::windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use ::windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DWM_WINDOW_CORNER_PREFERENCE,
 };
-use windows::Win32::Graphics::Gdi::{
+use ::windows::Win32::Graphics::Gdi::{
     AlphaBlend, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetObjectW,
     GetTextExtentPoint32W, InvalidateRect, MonitorFromPoint, RoundRect, SelectObject, SetBkMode,
@@ -25,16 +26,16 @@ use windows::Win32::Graphics::Gdi::{
     DT_SINGLELINE, DT_TOP, DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
+use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN,
     VK_SHIFT, VK_UP,
 };
-use windows::Win32::UI::Shell::{
+use ::windows::Win32::UI::Shell::{
     IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, ShellExecuteW, SIIGBF_ICONONLY,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
+use ::windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
     GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, CS_DROPSHADOW, GWLP_USERDATA, HWND_TOPMOST,
@@ -45,6 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::util::{clipboard_text, rgb, scale, set_clipboard_text, utf16, wide};
 use index::{AppEntry, Usage};
+use windows::OpenWindow;
 
 const CLASS: PCWSTR = w!("RustToysLauncher");
 const WM_APP_INDEXED: u32 = WM_APP + 10;
@@ -71,18 +73,21 @@ const GLYPH_SEARCH: char = '\u{E721}';
 const GLYPH_CALC: char = '\u{E8EF}';
 const GLYPH_SHELL: char = '\u{E756}';
 const GLYPH_APP: char = '\u{ECAA}';
+const GLYPH_WINDOW: char = '\u{E8A7}';
 
 #[derive(Clone)]
 enum Action {
     /// Index into `Launcher::apps`.
     App(usize),
+    /// Index into `Launcher::windows`.
+    Window(usize),
     Copy(String),
     Shell(String),
 }
 
 struct Item {
     title: String,
-    subtitle: &'static str,
+    subtitle: String,
     action: Action,
     glyph: char,
 }
@@ -135,6 +140,8 @@ pub struct Launcher {
     hwnd: HWND,
     max_rows: usize,
     apps: Vec<AppEntry>,
+    /// Open windows, snapshotted each time the launcher is shown.
+    windows: Vec<OpenWindow>,
     indexed_at: Option<Instant>,
     indexing: bool,
     usage: Usage,
@@ -170,6 +177,7 @@ impl Launcher {
                 hwnd: HWND::default(),
                 max_rows,
                 apps: Vec::new(),
+                windows: Vec::new(),
                 indexed_at: None,
                 indexing: false,
                 usage: Usage::load(),
@@ -248,6 +256,7 @@ impl Launcher {
             let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
             self.set_dpi(dx);
 
+            self.windows = windows::enumerate();
             self.query.clear();
             self.pending_surrogate = None;
             self.refresh(false);
@@ -340,10 +349,19 @@ impl Launcher {
             if !cmd.is_empty() {
                 self.items.push(Item {
                     title: cmd.to_string(),
-                    subtitle: "Esegui nel Prompt dei comandi · Ctrl+Maiusc+Invio come amministratore",
+                    subtitle: "Esegui nel Prompt dei comandi · Ctrl+Maiusc+Invio come amministratore".into(),
                     action: Action::Shell(cmd.to_string()),
                     glyph: GLYPH_SHELL,
                 });
+            }
+        } else if let Some(rest) = q.strip_prefix('<') {
+            // Window switcher: every open window, front to back, filtered by the query.
+            let nq = matcher::normalize(rest.trim());
+            for i in 0..self.windows.len() {
+                if nq.is_empty() || self.windows[i].score(&nq) > 0 {
+                    let item = self.window_item(i);
+                    self.items.push(item);
+                }
             }
         } else if q.is_empty() {
             // Most used apps, so the empty launcher is already useful.
@@ -365,25 +383,31 @@ impl Launcher {
                 let result = calc::format(v, q.contains(','));
                 self.items.push(Item {
                     title: format!("= {result}"),
-                    subtitle: "Calcolatrice · Invio per copiare il risultato",
+                    subtitle: "Calcolatrice · Invio per copiare il risultato".into(),
                     action: Action::Copy(result),
                     glyph: GLYPH_CALC,
                 });
             }
             let nq = matcher::normalize(q);
-            let mut scored: Vec<(u32, usize)> = self
-                .apps
-                .iter()
-                .enumerate()
-                .filter_map(|(i, a)| {
-                    let s = matcher::score(&nq, &a.norm, &a.initials);
-                    (s > 0).then(|| (s + self.usage.get(&a.id).min(30) * 8, i))
-                })
-                .collect();
-            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let apps = self.apps.iter().enumerate().filter_map(|(i, a)| {
+                let s = matcher::score(&nq, &a.norm, &a.initials);
+                (s > 0).then(|| (s + self.usage.get(&a.id).min(30) * 8, Action::App(i)))
+            });
+            // Open windows rank a little below apps that match as well.
+            let windows = self.windows.iter().enumerate().filter_map(|(i, w)| {
+                let s = w.score(&nq);
+                (s > 0).then(|| (s.saturating_sub(30), Action::Window(i)))
+            });
+            let mut scored: Vec<(u32, Action)> = apps.chain(windows).collect();
+            // Stable sort: equal scores keep apps first, in catalogue order.
+            scored.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
             scored.truncate(MAX_RESULTS);
-            for (_, i) in scored {
-                let item = self.app_item(i);
+            for (_, action) in scored {
+                let item = match action {
+                    Action::App(i) => self.app_item(i),
+                    Action::Window(i) => self.window_item(i),
+                    _ => continue,
+                };
                 self.items.push(item);
             }
         }
@@ -408,9 +432,23 @@ impl Launcher {
     fn app_item(&self, i: usize) -> Item {
         Item {
             title: self.apps[i].name.clone(),
-            subtitle: "Applicazione",
+            subtitle: "Applicazione".into(),
             action: Action::App(i),
             glyph: GLYPH_APP,
+        }
+    }
+
+    fn window_item(&self, i: usize) -> Item {
+        let w = &self.windows[i];
+        Item {
+            title: w.title.clone(),
+            subtitle: if w.process.is_empty() {
+                "Finestra aperta".into()
+            } else {
+                format!("Finestra aperta · {}", w.process)
+            },
+            action: Action::Window(i),
+            glyph: GLYPH_WINDOW,
         }
     }
 
@@ -455,6 +493,7 @@ impl Launcher {
                     ShellExecuteW(None, verb, PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL);
                     self.usage.bump(&id);
                 }
+                Action::Window(i) => self.windows[i].focus(),
                 Action::Copy(text) => {
                     set_clipboard_text(self.hwnd, &text);
                 }
@@ -580,7 +619,7 @@ impl Launcher {
                     dc,
                     self.fonts.query,
                     SUBTLE,
-                    "Cerca app, calcola 2+2, esegui > comando",
+                    "Cerca app e finestre, calcola 2+2, esegui > comando",
                     RECT {
                         left: text_left,
                         top: 0,
@@ -667,7 +706,10 @@ impl Launcher {
                 let icon_x = row.left + self.s(14);
                 let icon_y = top + (row_h - self.s(ICON)) / 2;
                 let app_id = match self.items[idx].action {
-                    Action::App(i) => Some(self.apps[i].id.clone()),
+                    Action::App(i) => Some(format!("shell:AppsFolder\\{}", self.apps[i].id)),
+                    Action::Window(i) if !self.windows[i].image.is_empty() => {
+                        Some(self.windows[i].image.clone())
+                    }
                     _ => None,
                 };
                 match app_id.and_then(|id| self.icon_for(&id)) {
@@ -706,7 +748,7 @@ impl Launcher {
                     dc,
                     self.fonts.subtitle,
                     SUBTLE,
-                    item.subtitle,
+                    &item.subtitle,
                     RECT {
                         left: tl,
                         top: split + self.s(1),
@@ -806,8 +848,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
-unsafe fn load_icon(id: &str, size: i32) -> Option<HBITMAP> {
-    let path = wide(&format!("shell:AppsFolder\\{id}"));
+/// Icon of a shell item: `shell:AppsFolder\<app id>` or the path of an executable.
+unsafe fn load_icon(parsing_name: &str, size: i32) -> Option<HBITMAP> {
+    let path = wide(parsing_name);
     let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
     let factory: IShellItemImageFactory = item.cast().ok()?;
     factory
@@ -822,7 +865,7 @@ unsafe fn fill(dc: HDC, r: RECT, color: COLORREF) {
 }
 
 unsafe fn round_rect(dc: HDC, r: RECT, radius: i32, color: COLORREF) {
-    use windows::Win32::Graphics::Gdi::{CreatePen, PS_SOLID};
+    use ::windows::Win32::Graphics::Gdi::{CreatePen, PS_SOLID};
     let brush = CreateSolidBrush(color);
     let pen = CreatePen(PS_SOLID, 1, color);
     let ob = SelectObject(dc, brush.into());
@@ -912,7 +955,7 @@ impl crate::modules::Module for LauncherModule {
         "Launcher"
     }
     fn description(&self) -> &'static str {
-        "Cerca e apri app, fai calcoli al volo, esegui comandi con >"
+        "Apri app, passa a una finestra aperta (anche con <), calcola, esegui comandi con >"
     }
     fn glyph(&self) -> char {
         GLYPH_SEARCH
