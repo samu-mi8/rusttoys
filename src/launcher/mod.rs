@@ -1,0 +1,798 @@
+//! The launcher: a borderless search box summoned by a global hotkey.
+//!
+//! Rendering is plain GDI into an off-screen bitmap, repainted only on input: no timers,
+//! no animation loop, so a hidden launcher costs nothing but its memory.
+
+mod calc;
+mod index;
+mod matcher;
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use windows::core::{w, Interface, PCWSTR};
+use windows::Win32::Foundation::{
+    COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
+};
+use windows::Win32::Graphics::Gdi::{
+    AlphaBlend, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetMonitorInfoW,
+    GetObjectW, GetTextExtentPoint32W, InvalidateRect, MonitorFromPoint, RoundRect,
+    SelectObject, SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAP, BLENDFUNCTION,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_BOTTOM,
+    DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_TOP,
+    DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_SHIFT, VK_UP,
+};
+use windows::Win32::UI::Shell::{
+    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, ShellExecuteW,
+    SIIGBF_ICONONLY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW,
+    CS_DROPSHADOW, GWLP_USERDATA, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, WM_ACTIVATE, WM_APP, WM_CHAR,
+    WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
+};
+
+use crate::util::{clipboard_text, rgb, scale, set_clipboard_text, utf16, wide};
+use index::{AppEntry, Usage};
+
+const CLASS: PCWSTR = w!("CassettaLauncher");
+const WM_APP_INDEXED: u32 = WM_APP + 10;
+/// The catalogue is rebuilt in the background when the launcher opens after this long.
+const REINDEX_AFTER: Duration = Duration::from_secs(600);
+const MAX_RESULTS: usize = 50;
+
+// Layout, in 96-DPI pixels.
+const WIDTH: i32 = 680;
+const INPUT_H: i32 = 60;
+const ROW_H: i32 = 52;
+const PAD: i32 = 8;
+const ICON: i32 = 32;
+
+const BG: COLORREF = rgb(0x20, 0x20, 0x20);
+const SELECTED: COLORREF = rgb(0x34, 0x34, 0x34);
+const TEXT: COLORREF = rgb(0xF2, 0xF2, 0xF2);
+const SUBTLE: COLORREF = rgb(0x9E, 0x9E, 0x9E);
+const ACCENT: COLORREF = rgb(0x60, 0xCD, 0xFF);
+const LINE: COLORREF = rgb(0x38, 0x38, 0x38);
+
+// Segoe Fluent Icons glyphs.
+const GLYPH_SEARCH: char = '\u{E721}';
+const GLYPH_CALC: char = '\u{E8EF}';
+const GLYPH_SHELL: char = '\u{E756}';
+const GLYPH_APP: char = '\u{ECAA}';
+
+#[derive(Clone)]
+enum Action {
+    /// Index into `Launcher::apps`.
+    App(usize),
+    Copy(String),
+    Shell(String),
+}
+
+struct Item {
+    title: String,
+    subtitle: &'static str,
+    action: Action,
+    glyph: char,
+}
+
+struct Fonts {
+    query: HFONT,
+    title: HFONT,
+    subtitle: HFONT,
+    glyph: HFONT,
+}
+
+impl Fonts {
+    fn new(dpi: u32) -> Self {
+        let f = |px: i32, weight: u32, face: PCWSTR| unsafe {
+            CreateFontW(
+                -scale(px, dpi),
+                0,
+                0,
+                0,
+                weight as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                face,
+            )
+        };
+        Self {
+            query: f(21, FW_NORMAL.0, w!("Segoe UI")),
+            title: f(15, FW_SEMIBOLD.0, w!("Segoe UI")),
+            subtitle: f(12, FW_NORMAL.0, w!("Segoe UI")),
+            glyph: f(20, FW_NORMAL.0, w!("Segoe Fluent Icons")),
+        }
+    }
+
+    fn delete(&self) {
+        unsafe {
+            for f in [self.query, self.title, self.subtitle, self.glyph] {
+                let _ = DeleteObject(f.into());
+            }
+        }
+    }
+}
+
+pub struct Launcher {
+    hwnd: HWND,
+    max_rows: usize,
+    apps: Vec<AppEntry>,
+    indexed_at: Option<Instant>,
+    indexing: bool,
+    usage: Usage,
+    query: String,
+    pending_surrogate: Option<u16>,
+    items: Vec<Item>,
+    selected: usize,
+    scroll: usize,
+    /// Cursor position (screen coordinates) at the last accepted mouse move.
+    last_mouse: POINT,
+    dpi: u32,
+    fonts: Fonts,
+    /// Icons by app id; `None` remembers a failed lookup.
+    icons: HashMap<String, Option<HBITMAP>>,
+}
+
+impl Launcher {
+    pub fn new(max_rows: usize) -> Box<Self> {
+        unsafe {
+            let hinst = GetModuleHandleW(None).expect("module handle");
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                style: CS_DROPSHADOW,
+                lpfnWndProc: Some(wndproc),
+                hInstance: hinst.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                lpszClassName: CLASS,
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+
+            let mut me = Box::new(Self {
+                hwnd: HWND::default(),
+                max_rows,
+                apps: Vec::new(),
+                indexed_at: None,
+                indexing: false,
+                usage: Usage::load(),
+                query: String::new(),
+                pending_surrogate: None,
+                items: Vec::new(),
+                selected: 0,
+                scroll: 0,
+                last_mouse: POINT::default(),
+                dpi: 96,
+                fonts: Fonts::new(96),
+                icons: HashMap::new(),
+            });
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                CLASS,
+                w!("Cassetta"),
+                WS_POPUP,
+                0,
+                0,
+                WIDTH,
+                INPUT_H,
+                None,
+                None,
+                Some(hinst.into()),
+                Some(&mut *me as *mut Self as *const _),
+            )
+            .expect("launcher window");
+            me.hwnd = hwnd;
+
+            // Windows 11 look: rounded corners and a dark frame. Ignored on Windows 10.
+            let corners = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corners as *const _ as *const _,
+                size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+            );
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const _ as *const _,
+                size_of::<i32>() as u32,
+            );
+
+            me.start_indexing();
+            me
+        }
+    }
+
+    pub fn set_max_rows(&mut self, rows: usize) {
+        self.max_rows = rows;
+    }
+
+    pub fn toggle(&mut self) {
+        let shown = unsafe { IsWindowVisible(self.hwnd).as_bool() && GetForegroundWindow() == self.hwnd };
+        if shown {
+            self.hide();
+        } else {
+            self.show();
+        }
+    }
+
+    pub fn show(&mut self) {
+        if !self.indexing && self.indexed_at.is_none_or(|t| t.elapsed() > REINDEX_AFTER) {
+            self.start_indexing();
+        }
+        unsafe {
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            self.last_mouse = pt;
+            let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let _ = GetMonitorInfoW(mon, &mut mi);
+            let (mut dx, mut dy) = (96, 96);
+            let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+            self.set_dpi(dx);
+
+            self.query.clear();
+            self.pending_surrogate = None;
+            self.refresh(false);
+
+            let work = mi.rcWork;
+            let w = scale(WIDTH, self.dpi);
+            let x = work.left + (work.right - work.left - w) / 2;
+            let y = work.top + (work.bottom - work.top) / 5;
+            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, self.height(), SWP_SHOWWINDOW);
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetFocus(Some(self.hwnd));
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    pub fn hide(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    fn start_indexing(&mut self) {
+        self.indexing = true;
+        // HWND is not Send; pass it as an integer to the worker.
+        let hwnd = self.hwnd.0 as isize;
+        std::thread::spawn(move || {
+            let apps = Box::new(index::enumerate());
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(hwnd as *mut _)),
+                    WM_APP_INDEXED,
+                    WPARAM(0),
+                    LPARAM(Box::into_raw(apps) as isize),
+                );
+            }
+        });
+    }
+
+    fn on_indexed(&mut self, apps: Vec<AppEntry>) {
+        self.apps = apps;
+        self.indexed_at = Some(Instant::now());
+        self.indexing = false;
+        if unsafe { IsWindowVisible(self.hwnd).as_bool() } {
+            self.refresh(true);
+        }
+    }
+
+    fn set_dpi(&mut self, dpi: u32) {
+        if dpi == self.dpi {
+            return;
+        }
+        self.dpi = dpi;
+        self.fonts.delete();
+        self.fonts = Fonts::new(dpi);
+        for bmp in self.icons.drain().filter_map(|(_, b)| b) {
+            unsafe {
+                let _ = DeleteObject(bmp.into());
+            }
+        }
+    }
+
+    fn s(&self, v: i32) -> i32 {
+        scale(v, self.dpi)
+    }
+
+    fn visible_rows(&self) -> usize {
+        self.items.len().min(self.max_rows)
+    }
+
+    fn height(&self) -> i32 {
+        let rows = self.visible_rows() as i32;
+        let list = if rows > 0 { rows * ROW_H + 2 * PAD } else { 0 };
+        self.s(INPUT_H + list)
+    }
+
+    /// Recomputes the result list for the current query and resizes the window.
+    fn refresh(&mut self, resize: bool) {
+        self.items.clear();
+        let q = self.query.trim();
+        if let Some(cmd) = q.strip_prefix('>') {
+            let cmd = cmd.trim();
+            if !cmd.is_empty() {
+                self.items.push(Item {
+                    title: cmd.to_string(),
+                    subtitle: "Esegui nel Prompt dei comandi · Ctrl+Maiusc+Invio come amministratore",
+                    action: Action::Shell(cmd.to_string()),
+                    glyph: GLYPH_SHELL,
+                });
+            }
+        } else if q.is_empty() {
+            // Most used apps, so the empty launcher is already useful.
+            let mut ranked: Vec<(u32, usize)> = self
+                .apps
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (self.usage.get(&a.id), i))
+                .filter(|(n, _)| *n > 0)
+                .collect();
+            ranked.sort_by_key(|r| std::cmp::Reverse(r.0));
+            ranked.truncate(self.max_rows);
+            for (_, i) in ranked {
+                let item = self.app_item(i);
+                self.items.push(item);
+            }
+        } else {
+            if let Some(v) = calc::eval(q) {
+                let result = calc::format(v, q.contains(','));
+                self.items.push(Item {
+                    title: format!("= {result}"),
+                    subtitle: "Calcolatrice · Invio per copiare il risultato",
+                    action: Action::Copy(result),
+                    glyph: GLYPH_CALC,
+                });
+            }
+            let nq = matcher::normalize(q);
+            let mut scored: Vec<(u32, usize)> = self
+                .apps
+                .iter()
+                .enumerate()
+                .filter_map(|(i, a)| {
+                    let s = matcher::score(&nq, &a.norm, &a.initials);
+                    (s > 0).then(|| (s + self.usage.get(&a.id).min(30) * 8, i))
+                })
+                .collect();
+            scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            scored.truncate(MAX_RESULTS);
+            for (_, i) in scored {
+                let item = self.app_item(i);
+                self.items.push(item);
+            }
+        }
+        self.selected = 0;
+        self.scroll = 0;
+        unsafe {
+            if resize {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    self.s(WIDTH),
+                    self.height(),
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn app_item(&self, i: usize) -> Item {
+        Item {
+            title: self.apps[i].name.clone(),
+            subtitle: "Applicazione",
+            action: Action::App(i),
+            glyph: GLYPH_APP,
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize) {
+        if self.items.is_empty() {
+            return;
+        }
+        let last = self.items.len() as isize - 1;
+        self.selected = (self.selected as isize + delta).clamp(0, last) as usize;
+        let rows = self.visible_rows();
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll + rows {
+            self.scroll = self.selected + 1 - rows;
+        }
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
+        }
+    }
+
+    fn row_at(&self, y: i32) -> Option<usize> {
+        let top = self.s(INPUT_H + PAD);
+        if y < top {
+            return None;
+        }
+        let row = ((y - top) / self.s(ROW_H)) as usize;
+        let idx = self.scroll + row;
+        (row < self.visible_rows() && idx < self.items.len()).then_some(idx)
+    }
+
+    fn activate(&mut self, idx: usize, elevated: bool) {
+        let Some(action) = self.items.get(idx).map(|i| i.action.clone()) else {
+            return;
+        };
+        let verb = if elevated { w!("runas") } else { w!("open") };
+        self.hide();
+        unsafe {
+            match action {
+                Action::App(i) => {
+                    let id = self.apps[i].id.clone();
+                    let target = wide(&format!("shell:AppsFolder\\{id}"));
+                    ShellExecuteW(None, verb, PCWSTR(target.as_ptr()), None, None, SW_SHOWNORMAL);
+                    self.usage.bump(&id);
+                }
+                Action::Copy(text) => {
+                    set_clipboard_text(self.hwnd, &text);
+                }
+                Action::Shell(cmd) => {
+                    let args = wide(&format!("/k {cmd}"));
+                    ShellExecuteW(None, verb, w!("cmd.exe"), PCWSTR(args.as_ptr()), None, SW_SHOWNORMAL);
+                }
+            }
+        }
+    }
+
+    fn type_char(&mut self, unit: u16) {
+        match unit {
+            0x08 => {
+                self.query.pop();
+            }
+            // Ctrl+Backspace: delete the last word.
+            0x7F => {
+                let trimmed = self.query.trim_end().len();
+                self.query.truncate(trimmed);
+                let cut = self
+                    .query
+                    .char_indices()
+                    .rev()
+                    .find(|(_, c)| c.is_whitespace() || *c == '\\' || *c == '/')
+                    .map_or(0, |(i, c)| i + c.len_utf8());
+                self.query.truncate(cut);
+            }
+            u if u < 0x20 => return,
+            0xD800..=0xDBFF => {
+                self.pending_surrogate = Some(unit);
+                return;
+            }
+            0xDC00..=0xDFFF => match self.pending_surrogate.take() {
+                Some(high) => self.query.push_str(&String::from_utf16_lossy(&[high, unit])),
+                None => return,
+            },
+            u => {
+                if let Some(c) = char::from_u32(u as u32) {
+                    self.query.push(c);
+                }
+            }
+        }
+        self.refresh(true);
+    }
+
+    fn key_down(&mut self, vk: VIRTUAL_KEY) {
+        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
+        let (ctrl, shift) = (down(VK_CONTROL), down(VK_SHIFT));
+        let page = self.visible_rows().max(1) as isize;
+        match vk {
+            VK_ESCAPE if self.query.is_empty() => self.hide(),
+            VK_ESCAPE => {
+                self.query.clear();
+                self.refresh(true);
+            }
+            VK_DOWN => self.move_selection(1),
+            VK_UP => self.move_selection(-1),
+            VK_NEXT => self.move_selection(page),
+            VK_PRIOR => self.move_selection(-page),
+            VK_RETURN => self.activate(self.selected, ctrl && shift),
+            VIRTUAL_KEY(0x56) if ctrl => {
+                // Ctrl+V: paste the first line of the clipboard.
+                if let Some(text) = clipboard_text(self.hwnd) {
+                    self.query.push_str(text.lines().next().unwrap_or(""));
+                    self.refresh(true);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn icon_for(&mut self, id: &str) -> Option<HBITMAP> {
+        if let Some(b) = self.icons.get(id) {
+            return *b;
+        }
+        let bmp = unsafe { load_icon(id, self.s(ICON)) };
+        self.icons.insert(id.to_string(), bmp);
+        bmp
+    }
+
+    fn paint(&mut self) {
+        unsafe {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(self.hwnd, &mut ps);
+            let mut rc = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut rc);
+            let (w, h) = (rc.right, rc.bottom);
+
+            // Double buffering: draw everything off-screen, then blit once.
+            let dc = CreateCompatibleDC(Some(hdc));
+            let bmp = CreateCompatibleBitmap(hdc, w, h);
+            let old = SelectObject(dc, bmp.into());
+            fill(dc, rc, BG);
+            SetBkMode(dc, TRANSPARENT);
+
+            // Search box.
+            let input_h = self.s(INPUT_H);
+            draw_text(
+                dc,
+                self.fonts.glyph,
+                SUBTLE,
+                &GLYPH_SEARCH.to_string(),
+                RECT { left: self.s(18), top: 0, right: self.s(50), bottom: input_h },
+                DT_CENTER | DT_VCENTER,
+            );
+            let text_left = self.s(58);
+            let text_right = w - self.s(20);
+            let caret_x = if self.query.is_empty() {
+                draw_text(
+                    dc,
+                    self.fonts.query,
+                    SUBTLE,
+                    "Cerca app, calcola 2+2, esegui > comando",
+                    RECT { left: text_left, top: 0, right: text_right, bottom: input_h },
+                    DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                );
+                text_left
+            } else {
+                let width = text_width(dc, self.fonts.query, &self.query);
+                // Keep the end of a long query (where the caret is) in view.
+                let align = if width > text_right - text_left { DT_RIGHT } else { DT_LEFT };
+                draw_text(
+                    dc,
+                    self.fonts.query,
+                    TEXT,
+                    &self.query,
+                    RECT { left: text_left, top: 0, right: text_right, bottom: input_h },
+                    align | DT_VCENTER,
+                );
+                (text_left + width).min(text_right)
+            };
+            let half = self.s(12);
+            fill(
+                dc,
+                RECT {
+                    left: caret_x + 1,
+                    top: input_h / 2 - half,
+                    right: caret_x + 1 + self.s(2).max(1),
+                    bottom: input_h / 2 + half,
+                },
+                ACCENT,
+            );
+
+            // Results.
+            if !self.items.is_empty() {
+                fill(dc, RECT { left: 0, top: input_h - 1, right: w, bottom: input_h }, LINE);
+            }
+            let row_h = self.s(ROW_H);
+            let list_top = input_h + self.s(PAD);
+            let end = (self.scroll + self.visible_rows()).min(self.items.len());
+            for (slot, idx) in (self.scroll..end).enumerate() {
+                let top = list_top + slot as i32 * row_h;
+                let row = RECT { left: self.s(PAD), top, right: w - self.s(PAD), bottom: top + row_h };
+                if idx == self.selected {
+                    round_rect(dc, row, self.s(6), SELECTED);
+                    let mid = top + row_h / 2;
+                    round_rect(
+                        dc,
+                        RECT { left: row.left, top: mid - self.s(9), right: row.left + self.s(3), bottom: mid + self.s(9) },
+                        self.s(2),
+                        ACCENT,
+                    );
+                }
+                let icon_x = row.left + self.s(14);
+                let icon_y = top + (row_h - self.s(ICON)) / 2;
+                let app_id = match self.items[idx].action {
+                    Action::App(i) => Some(self.apps[i].id.clone()),
+                    _ => None,
+                };
+                match app_id.and_then(|id| self.icon_for(&id)) {
+                    Some(icon) => draw_bitmap(dc, icon, icon_x, icon_y, self.s(ICON)),
+                    None => draw_text(
+                        dc,
+                        self.fonts.glyph,
+                        TEXT,
+                        &self.items[idx].glyph.to_string(),
+                        RECT { left: icon_x, top: icon_y, right: icon_x + self.s(ICON), bottom: icon_y + self.s(ICON) },
+                        DT_CENTER | DT_VCENTER,
+                    ),
+                }
+                let item = &self.items[idx];
+                let tl = icon_x + self.s(ICON) + self.s(14);
+                let split = top + row_h * 11 / 20;
+                draw_text(
+                    dc,
+                    self.fonts.title,
+                    TEXT,
+                    &item.title,
+                    RECT { left: tl, top, right: row.right - self.s(12), bottom: split },
+                    DT_LEFT | DT_BOTTOM | DT_END_ELLIPSIS,
+                );
+                draw_text(
+                    dc,
+                    self.fonts.subtitle,
+                    SUBTLE,
+                    item.subtitle,
+                    RECT { left: tl, top: split + self.s(1), right: row.right - self.s(12), bottom: top + row_h },
+                    DT_LEFT | DT_TOP | DT_END_ELLIPSIS,
+                );
+            }
+
+            // Scroll indicator when not every result fits.
+            let rows = self.visible_rows();
+            if self.items.len() > rows && rows > 0 {
+                let track = rows as i32 * row_h;
+                let thumb = (track * rows as i32 / self.items.len() as i32).max(self.s(16));
+                let max_scroll = (self.items.len() - rows) as i32;
+                let y = list_top + (track - thumb) * self.scroll as i32 / max_scroll;
+                round_rect(
+                    dc,
+                    RECT { left: w - self.s(5), top: y, right: w - self.s(2), bottom: y + thumb },
+                    self.s(2),
+                    LINE,
+                );
+            }
+
+            let _ = BitBlt(hdc, 0, 0, w, h, Some(dc), 0, 0, SRCCOPY);
+            SelectObject(dc, old);
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(dc);
+            let _ = EndPaint(self.hwnd, &ps);
+        }
+    }
+
+    fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_PAINT => self.paint(),
+            WM_ERASEBKGND => return Some(LRESULT(1)),
+            WM_ACTIVATE if wp.0 & 0xFFFF == 0 => self.hide(), // WA_INACTIVE: clicked elsewhere
+            WM_CLOSE => self.hide(),
+            WM_KEYDOWN => self.key_down(VIRTUAL_KEY(wp.0 as u16)),
+            WM_CHAR => self.type_char(wp.0 as u16),
+            WM_MOUSEMOVE => {
+                // Windows also sends WM_MOUSEMOVE when the window appears or resizes under
+                // a still cursor; only a real move should steal the keyboard selection.
+                let mut screen = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut screen);
+                }
+                if screen != self.last_mouse {
+                    self.last_mouse = screen;
+                    let y = (lp.0 >> 16 & 0xFFFF) as i16 as i32;
+                    if let Some(i) = self.row_at(y).filter(|&i| i != self.selected) {
+                        self.selected = i;
+                        unsafe {
+                            let _ = InvalidateRect(Some(self.hwnd), None, false);
+                        }
+                    }
+                }
+            }
+            WM_LBUTTONUP => {
+                if let Some(i) = self.row_at((lp.0 >> 16 & 0xFFFF) as i16 as i32) {
+                    self.activate(i, false);
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let delta = (wp.0 >> 16 & 0xFFFF) as i16 as isize;
+                self.move_selection(-delta / 120 * 3);
+            }
+            WM_DPICHANGED => {
+                self.set_dpi((wp.0 & 0xFFFF) as u32);
+                self.refresh(true);
+            }
+            WM_APP_INDEXED => self.on_indexed(*unsafe { Box::from_raw(lp.0 as *mut Vec<AppEntry>) }),
+            _ => return None,
+        }
+        Some(LRESULT(0))
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_NCCREATE {
+        let cs = &*(lp.0 as *const CREATESTRUCTW);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+    }
+    let me = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Launcher;
+    if !me.is_null() {
+        (*me).hwnd = hwnd;
+        if let Some(r) = (*me).handle(msg, wp, lp) {
+            return r;
+        }
+    }
+    DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+unsafe fn load_icon(id: &str, size: i32) -> Option<HBITMAP> {
+    let path = wide(&format!("shell:AppsFolder\\{id}"));
+    let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
+    let factory: IShellItemImageFactory = item.cast().ok()?;
+    factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY).ok()
+}
+
+unsafe fn fill(dc: HDC, r: RECT, color: COLORREF) {
+    let brush = CreateSolidBrush(color);
+    FillRect(dc, &r, brush);
+    let _ = DeleteObject(brush.into());
+}
+
+unsafe fn round_rect(dc: HDC, r: RECT, radius: i32, color: COLORREF) {
+    use windows::Win32::Graphics::Gdi::{CreatePen, PS_SOLID};
+    let brush = CreateSolidBrush(color);
+    let pen = CreatePen(PS_SOLID, 1, color);
+    let ob = SelectObject(dc, brush.into());
+    let op = SelectObject(dc, pen.into());
+    let _ = RoundRect(dc, r.left, r.top, r.right, r.bottom, radius * 2, radius * 2);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    let _ = DeleteObject(brush.into());
+    let _ = DeleteObject(pen.into());
+}
+
+unsafe fn draw_text(dc: HDC, font: HFONT, color: COLORREF, s: &str, mut r: RECT, fmt: DRAW_TEXT_FORMAT) {
+    SelectObject(dc, font.into());
+    SetTextColor(dc, color);
+    let mut t = utf16(s);
+    DrawTextW(dc, &mut t, &mut r, fmt | DT_SINGLELINE | DT_NOPREFIX);
+}
+
+unsafe fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
+    SelectObject(dc, font.into());
+    let t = utf16(s);
+    let mut size = SIZE::default();
+    let _ = GetTextExtentPoint32W(dc, &t, &mut size);
+    size.cx
+}
+
+unsafe fn draw_bitmap(dc: HDC, bmp: HBITMAP, x: i32, y: i32, size: i32) {
+    let src = CreateCompatibleDC(Some(dc));
+    let old = SelectObject(src, bmp.into());
+    let mut info = BITMAP::default();
+    GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut info as *mut _ as *mut _));
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    let _ = AlphaBlend(dc, x, y, size, size, src, 0, 0, info.bmWidth, info.bmHeight.abs(), blend);
+    SelectObject(src, old);
+    let _ = DeleteDC(src);
+}
