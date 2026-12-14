@@ -87,7 +87,7 @@ impl Module for ColorPicker {
         "Color Picker"
     }
     fn description(&self) -> &'static str {
-        "Prende il colore di qualsiasi pixel e lo copia (HEX o RGB)"
+        "Picks the colour of any pixel and copies it (HEX or RGB)"
     }
     fn glyph(&self) -> char {
         '\u{E790}' // Color
@@ -469,7 +469,7 @@ fn draw(p: &Picker, target: HDC) {
                 } else {
                     format_hex(p.color)
                 },
-                "Copiato!".to_string(),
+                "Copied!".to_string(),
                 ACCENT,
             ),
             _ => (format_hex(p.color), format_rgb(p.color), SUBTLE),

@@ -3,11 +3,11 @@
 A PowerToys-style suite of Windows utilities, written in Rust to stay out of the way:
 **one native process, no .NET, no WebView, no GPU, zero CPU while idle.**
 
-| | RustToys 0.2 (8 modules) | PowerToys |
+| | RustToys 0.3 (11 modules) | PowerToys |
 |---|---|---|
 | Processes | 1 | one per module, plus helpers (11 on the dev machine) |
-| Executable | ~560 KB, no installer | hundreds of MB installed |
-| Private memory | ~5–8 MB idle, ~9–13 MB while a tool is open | Command Palette alone ~60 MB |
+| Executable | ~620 KB, no installer | hundreds of MB installed |
+| Private memory | ~6–9 MB idle, ~9–13 MB while a tool is open | Command Palette alone ~60 MB |
 | CPU while idle | 0 (blocked in `GetMessageW`) | background timers and services |
 
 Measured on Windows 11 with the release build. Working set is higher (~25–50 MB) because it
@@ -22,13 +22,17 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX or RGB) |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
+| **Clipboard History** | `Win+Alt+V` | Remembers the last texts you copied (in memory only) and pastes any of them again |
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
-| **File Locksmith** | — | Explorer context menu "Chi sta usando questo file?": lists the processes holding a file or folder, and ends them |
+| **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue) |
+| **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
+| **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
 The **Settings** window (tray icon click, or start `rusttoys.exe` again) lists every
 module with an on/off switch and its hotkey: click a hotkey and press a new combination
-to change it. Hotkeys taken by another program are shown in red.
+to change it. Hotkeys taken by another program are shown in red. The list scrolls with
+the mouse wheel when it does not fit on screen.
 
 ### Launcher details
 
@@ -48,15 +52,52 @@ to change it. Hotkeys taken by another program are shown in red.
 Arrow keys move the cursor by one pixel, `Enter`/`Space` or a click copies, right click or
 `Esc` (or the hotkey again) cancels. The click is swallowed, so nothing underneath reacts.
 
+### Clipboard History details
+
+While enabled, the module is told about every clipboard change by Windows
+(`AddClipboardFormatListener`: no polling) and keeps the last 30 texts **in memory only**:
+nothing is written to disk, and switching the module off forgets them. Copying a text that
+is already in the list moves it to the top. Content that password managers mark as private
+(`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`) is
+never recorded.
+
+The hotkey opens the list next to the text caret (or the mouse, in apps without a Win32
+caret): type to filter, `↑ ↓` to choose, `Enter` or a click pastes into the window that was
+active, `Del` forgets an entry, `Esc` clears the filter and then closes.
+
+### Mouse Highlighter details
+
+The hotkey switches highlighting on (a white blip under the cursor confirms it) and off.
+While on, a low-level mouse hook draws a circle under every click that follows the mouse
+while the button is held and fades out on release. The hook exists only while
+highlighting is on. Radius, colours and opacity are in `config.ini`.
+
 ### File Locksmith details
 
 While enabled, the module adds a per-user entry (HKCU, no admin rights) to the context
 menu of files and folders; disabling it removes the entry. On Windows 11 it sits under
 "Show more options". The lookup uses the Restart Manager (the API installers use for
 "close these apps") on the file, or on every file inside a folder (up to 20,000), plus the
-programs started from inside the folder. "Termina" ends a process after checking its PID
+programs started from inside the folder. "End" ends a process after checking its PID
 was not reused; processes of other users or elevated ones need RustToys run as
 administrator. Selecting several items in Explorer gathers them in one window.
+
+### Image Resizer details
+
+While enabled, the module adds "Resize pictures" to the context menu of every file
+Windows considers an image (per-user, no admin rights; on Windows 11 under "Show more
+options"). Selecting several pictures gathers them in one window, where you pick a preset:
+
+- **Small** 854×480, **Medium** 1366×768, **Large** 1920×1080, **Phone** 320×568, **Half** 50%.
+  Presets are editable in `config.ini`.
+- Pictures keep their aspect ratio and their orientation (a portrait photo fits 768×1366 for
+  "Medium"); smaller pictures are not enlarged unless you ask.
+- The copy goes next to the original as `photo (Medium).jpg`, or replaces the original.
+
+Resizing uses WIC (the Windows Imaging Component) on a worker thread, with high-quality
+cubic scaling. JPEG, PNG, BMP, GIF and TIFF keep their format and metadata (EXIF,
+orientation, colour profile); formats Windows can read but not write (HEIC, WebP, RAW…)
+become JPEG. Animated GIFs and multi-page TIFFs keep their first frame only.
 
 ### Paste As Plain Text details
 
@@ -68,21 +109,24 @@ The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) 
 `rusttoys.exe --run <module> [argument]` activates a module in the running instance, as
 its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
 `launcher`, `always_on_top`, `color_picker`, `text_extractor`, `plain_paste`,
-`find_my_mouse`, `file_locksmith` (takes a path: `--run file_locksmith "C:\file.txt"`).
+`clipboard_history`, `find_my_mouse`, `mouse_highlighter`, `file_locksmith` and
+`image_resizer` (both take a path: `--run image_resizer "C:\photo.jpg"`).
 
 ## Design
 
-- **Rust + raw Win32** through the `windows` crate (plus WinRT for OCR). UI drawn with GDI
-  into off-screen bitmaps, repainted only on input: no timers, no animation loops.
+- **Rust + raw Win32** through the `windows` crate (plus WinRT for OCR and WIC for images).
+  UI drawn with GDI into off-screen bitmaps, repainted only on input: no animation loops,
+  and the few short timers (a fade, a paste) exist only while they run.
 - **One host process** (`src/main.rs`) owns a hidden window that receives global hotkeys,
   tray events and single-instance requests (`WM_COPYDATA` for `--run`).
 - **Modules** (`src/modules/`) implement one trait and **hold resources only while
   enabled or in use**: the Always On Top WinEvent hook exists only while a window is pinned,
-  the Color Picker's low-level hooks only while picking, the Text Extractor's screenshot only
-  while selecting. A disabled module costs a few bytes.
+  the Color Picker's low-level hooks only while picking, the Mouse Highlighter's only while
+  highlighting, the Text Extractor's screenshot only while selecting. A disabled module
+  costs a few bytes.
 - **Settings** live in `%APPDATA%\RustToys\config.ini` (plain INI written by the Settings
-  window, also editable by hand + "Ricarica impostazioni" in the tray menu); launcher
-  usage counts in `usage.tsv` next to it.
+  window, also editable by hand + "Reload settings" in the tray menu); launcher usage
+  counts in `usage.tsv` next to it.
 
 ```
 src/
@@ -96,7 +140,8 @@ src/
     mod.rs           Module trait + list
     launcher/        app index, open windows, matcher, calculator, UI
     always_on_top.rs color_picker.rs text_extractor.rs awake.rs
-    plain_paste.rs find_my_mouse.rs file_locksmith.rs
+    plain_paste.rs clipboard_history.rs find_my_mouse.rs mouse_highlighter.rs
+    file_locksmith.rs image_resizer.rs
 ```
 
 ### Adding a module
@@ -115,6 +160,18 @@ max_rows = 8
 
 [color_picker]
 format = hex        ; or rgb
+
+[clipboard_history]
+max_items = 30
+
+[mouse_highlighter]
+radius = 22
+left_color = #FFD60A
+right_color = #3BA0FF
+opacity = 60        ; percent
+
+[image_resizer]
+presets = Small 854x480; Medium 1366x768; Large 1920x1080; Phone 320x568; Half 50%
 
 [awake]
 keep_display = false
@@ -138,5 +195,41 @@ OneDrive with `CARGO_TARGET_DIR`.
 
 ## Roadmap
 
-Clipboard history, FancyZones-like window layouts, keyboard remapping, image resizer,
-mouse highlighter, Peek-style quick preview.
+### New modules
+
+- [ ] **Window layouts** (FancyZones-like): drag a window with `Shift` held onto a zone of a
+      per-monitor grid; layouts edited in a small GDI editor.
+- [ ] **Keyboard Manager**: remap a key or a shortcut to another (`CapsLock` → `Esc`), on a
+      dedicated hook thread so a busy UI never delays typing.
+- [ ] **Peek**: `Ctrl+Space` on a file in Explorer previews it (images, text, PDF through the
+      shell preview handlers) without opening an app.
+- [ ] **Screen Ruler**: measure the distance between edges on screen, in pixels.
+- [ ] **Crop And Lock**: keep a live, cropped thumbnail of part of a window (DWM thumbnails,
+      no copying of pixels).
+- [ ] **Quick Accent**: hold a letter and press `Space` to pick `à á â ä…`.
+- [ ] **Workspaces**: save a set of apps with their window positions and restore it with one
+      hotkey.
+- [ ] **Shortcut Guide**: hold `Win` to see the Windows and RustToys shortcuts.
+- [ ] **Mouse Jump**: jump across large or multiple monitors by clicking on a thumbnail of
+      the desktop.
+- [ ] **New+**: "New from template" in Explorer's context menu, from a folder of templates.
+
+### Improvements to existing modules
+
+- [ ] Clipboard History: pinned entries, images, optional encrypted persistence across
+      restarts, per-app exclusions.
+- [ ] Image Resizer: custom size and format conversion in the window, all frames of
+      animated GIFs, JPEG quality setting.
+- [ ] Launcher: unit and currency conversion, web search shortcut, files through the
+      Windows Search index.
+- [ ] Color Picker: history of picked colours, HSL and other formats.
+- [ ] Text Extractor: choose the OCR language, keep line breaks or join lines.
+- [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
+
+### Settings and project
+
+- [ ] Per-module options in the Settings window (today they live in `config.ini`).
+- [ ] Light theme following Windows, and accent colour from the system.
+- [ ] UI strings in one table, so translations can be added.
+- [ ] Release builds on GitHub Releases from CI, and a winget manifest.
+- [ ] Optional crash log and an "About" page with the measured memory of each module.

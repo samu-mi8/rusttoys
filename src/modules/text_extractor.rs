@@ -74,7 +74,7 @@ impl Module for TextExtractor {
         "Text Extractor"
     }
     fn description(&self) -> &'static str {
-        "Seleziona una zona dello schermo e copia il testo che contiene (OCR)"
+        "Select an area of the screen and copy the text in it (OCR)"
     }
     fn glyph(&self) -> char {
         '\u{E8D2}' // Font
@@ -328,7 +328,7 @@ fn paint(o: &Overlay, dc: HDC, clip: RECT) {
             SelectObject(buf_dc, o.hint_font.into());
             SetTextColor(buf_dc, rgb(0xF2, 0xF2, 0xF2));
             SetBkMode(buf_dc, TRANSPARENT);
-            let mut t = utf16("Trascina sul testo da copiare  ·  Esc per annullare");
+            let mut t = utf16("Drag over the text to copy  ·  Esc to cancel");
             let mut hr = h;
             DrawTextW(
                 buf_dc,
@@ -450,11 +450,14 @@ fn extract(pixels: Vec<u8>, w: i32, h: i32) {
             Ok(text) if !text.trim().is_empty() => {
                 if crate::util::set_clipboard_text(HWND::default(), &text) {
                     let preview: String = text.chars().take(80).collect();
-                    crate::notify("Testo copiato", &preview);
+                    crate::notify("Text copied", &preview);
                 }
             }
-            Ok(_) => crate::notify("Text Extractor", "Nessun testo riconosciuto nella zona scelta."),
-            Err(e) => crate::notify("Text Extractor", &format!("OCR non disponibile: {}", e.message())),
+            Ok(_) => crate::notify("Text Extractor", "No text recognised in the selected area."),
+            Err(e) => crate::notify(
+                "Text Extractor",
+                &format!("OCR is not available: {}", e.message()),
+            ),
         }
         if com {
             CoUninitialize();

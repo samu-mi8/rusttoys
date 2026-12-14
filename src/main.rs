@@ -143,7 +143,7 @@ impl Host {
         self.slots.clear();
     }
 
-    /// "Ricarica impostazioni": the file may have been edited by hand.
+    /// "Reload settings": the file may have been edited by hand.
     fn reload(&mut self) {
         self.stop_modules();
         self.start_modules();
@@ -186,9 +186,9 @@ impl Host {
             .collect();
         if !problems.is_empty() {
             notify(
-                "Alcune scorciatoie non sono attive",
+                "Some hotkeys are not active",
                 &format!(
-                    "{}: già usate da un altro programma. Cambiale dalle Impostazioni di RustToys.",
+                    "{}: already taken by another program. Pick other ones in the RustToys Settings.",
                     problems.join(", ")
                 ),
             );
@@ -245,8 +245,8 @@ impl Host {
                 Some(arg) => slot.module.activate_with(arg),
                 None => slot.module.activate(),
             },
-            Some(slot) => notify("RustToys", &format!("{} è disattivato.", slot.module.name())),
-            None => notify("RustToys", &format!("Modulo sconosciuto: \"{id}\".")),
+            Some(slot) => notify("RustToys", &format!("{} is turned off.", slot.module.name())),
+            None => notify("RustToys", &format!("Unknown module: \"{id}\".")),
         }
     }
 
@@ -320,7 +320,7 @@ impl Host {
 
     fn on_menu(&mut self) {
         let mut entries = vec![
-            MenuEntry::item(CMD_SETTINGS, "Impostazioni", false),
+            MenuEntry::item(CMD_SETTINGS, "Settings", false),
             MenuEntry::Separator,
         ];
         for (i, slot) in self.slots.iter().enumerate().filter(|(_, s)| s.module.in_tray()) {
@@ -337,10 +337,10 @@ impl Host {
         }
         entries.extend([
             MenuEntry::Separator,
-            MenuEntry::item(CMD_AUTOSTART, "Avvia con Windows", autostart::is_enabled()),
-            MenuEntry::item(CMD_RELOAD, "Ricarica impostazioni", false),
+            MenuEntry::item(CMD_AUTOSTART, "Start with Windows", autostart::is_enabled()),
+            MenuEntry::item(CMD_RELOAD, "Reload settings", false),
             MenuEntry::Separator,
-            MenuEntry::item(CMD_EXIT, "Esci", false),
+            MenuEntry::item(CMD_EXIT, "Exit", false),
         ]);
         match tray::show_menu(self.hwnd, &entries) {
             CMD_SETTINGS => self.open_settings(),

@@ -5,10 +5,13 @@
 
 pub mod always_on_top;
 pub mod awake;
+pub mod clipboard_history;
 pub mod color_picker;
 pub mod file_locksmith;
 pub mod find_my_mouse;
+pub mod image_resizer;
 pub mod launcher;
+pub mod mouse_highlighter;
 pub mod plain_paste;
 pub mod text_extractor;
 
@@ -54,8 +57,11 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(color_picker::ColorPicker::default()),
         Box::new(text_extractor::TextExtractor),
         Box::new(plain_paste::PlainPaste),
+        Box::new(clipboard_history::ClipboardHistory::default()),
         Box::new(find_my_mouse::FindMyMouse),
+        Box::new(mouse_highlighter::MouseHighlighter::default()),
         Box::new(file_locksmith::FileLocksmith),
+        Box::new(image_resizer::ImageResizer::default()),
         Box::new(awake::Awake),
     ]
 }

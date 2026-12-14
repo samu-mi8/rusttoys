@@ -80,7 +80,7 @@ impl Module for FileLocksmith {
         "File Locksmith"
     }
     fn description(&self) -> &'static str {
-        "Tasto destro su un file o una cartella: chi lo sta usando, e chiudilo"
+        "Right-click a file or folder: see which processes are using it, and end them"
     }
     fn glyph(&self) -> char {
         '\u{E72E}' // Lock
@@ -95,14 +95,17 @@ impl Module for FileLocksmith {
     fn activate(&mut self) {
         crate::notify(
             "File Locksmith",
-            "Fai clic destro su un file o una cartella in Esplora file e scegli \"Chi lo sta usando?\" \
-             (in Windows 11 sta sotto \"Mostra altre opzioni\").",
+            "Right-click a file or folder in File Explorer and choose \"What is using this file?\" \
+             (on Windows 11 it is under \"Show more options\").",
         );
     }
     fn activate_with(&mut self, arg: &str) {
         let path = PathBuf::from(arg.trim().trim_matches('"'));
         if !path.exists() {
-            crate::notify("File Locksmith", &format!("\"{}\" non esiste.", path.display()));
+            crate::notify(
+                "File Locksmith",
+                &format!("\"{}\" does not exist.", path.display()),
+            );
             return;
         }
         match unsafe { WINDOW.load(Ordering::Relaxed).as_mut() } {
@@ -126,8 +129,8 @@ fn set_context_menu(on: bool) {
     let Ok(exe) = std::env::current_exe() else { return };
     let exe = exe.display().to_string();
     for (class, label) in [
-        ("*", "Chi sta usando questo file?"),
-        ("Directory", "Chi sta usando questa cartella?"),
+        ("*", "What is using this file?"),
+        ("Directory", "What is using this folder?"),
     ] {
         let key = format!("Software\\Classes\\{class}\\shell\\{VERB}");
         unsafe {
@@ -343,8 +346,8 @@ fn end_process(h: &Holder) -> Result<(), String> {
         )
         .map_err(|_| {
             format!(
-                "Non posso chiudere {}: appartiene a un altro utente o a un amministratore. \
-                         Avvia RustToys come amministratore.",
+                "Cannot end {}: it belongs to another user or to an administrator. \
+                         Run RustToys as administrator.",
                 h.name
             )
         })?;
@@ -355,7 +358,7 @@ fn end_process(h: &Holder) -> Result<(), String> {
         let result = if !same {
             Ok(()) // already gone; the PID now belongs to something else
         } else {
-            TerminateProcess(handle, 1).map_err(|e| format!("Non posso chiudere {}: {}", h.name, e.message()))
+            TerminateProcess(handle, 1).map_err(|e| format!("Cannot end {}: {}", h.name, e.message()))
         };
         if result.is_ok() {
             let _ = WaitForSingleObject(handle, 2000);
@@ -701,7 +704,7 @@ impl Window {
         let errors: Vec<String> = targets.iter().filter_map(|h| end_process(h).err()).collect();
         if let Some(first) = errors.first() {
             let more = if errors.len() > 1 {
-                format!(" (e altri {})", errors.len() - 1)
+                format!(" (and {} more)", errors.len() - 1)
             } else {
                 String::new()
             };
@@ -720,7 +723,7 @@ impl Window {
                 one.display().to_string(),
             ),
             many => (
-                format!("{} elementi", many.len()),
+                format!("{} items", many.len()),
                 many.iter()
                     .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .collect::<Vec<_>>()
@@ -780,13 +783,13 @@ impl Window {
                 DT_LEFT | DT_VCENTER | DT_PATH_ELLIPSIS,
             );
             let (verdict, color) = match (self.scanning, self.holders.len()) {
-                (true, _) => ("Cerco chi lo sta usando…".to_string(), SUBTLE),
+                (true, _) => ("Looking for processes using it…".to_string(), SUBTLE),
                 (false, 0) => (
-                    "Nessun processo lo sta usando: puoi spostarlo, rinominarlo o eliminarlo.".into(),
+                    "No process is using it: you can move, rename or delete it.".into(),
                     ACCENT,
                 ),
-                (false, 1) => ("1 processo lo sta usando".into(), DANGER),
-                (false, n) => (format!("{n} processi lo stanno usando"), DANGER),
+                (false, 1) => ("1 process is using it".into(), DANGER),
+                (false, n) => (format!("{n} processes are using it"), DANGER),
             };
             draw_text(
                 dc,
@@ -878,11 +881,11 @@ impl Window {
                     },
                     DT_LEFT | DT_VCENTER | DT_PATH_ELLIPSIS,
                 );
-                self.button(dc, button, "Termina", self.hover == Hit::End(i), true);
+                self.button(dc, button, "End", self.hover == Hit::End(i), true);
             }
             if self.holders.len() > MAX_ROWS as usize {
                 let shown = format!(
-                    "{}–{} di {}",
+                    "{}–{} of {}",
                     self.scroll + 1,
                     self.scroll + MAX_ROWS as usize,
                     self.holders.len()
@@ -905,9 +908,9 @@ impl Window {
 
             // Footer.
             let (refresh, end_all) = self.footer_buttons();
-            self.button(dc, refresh, "Aggiorna", self.hover == Hit::Refresh, false);
+            self.button(dc, refresh, "Refresh", self.hover == Hit::Refresh, false);
             if !self.scanning && self.holders.len() > 1 {
-                self.button(dc, end_all, "Termina tutti", self.hover == Hit::EndAll, true);
+                self.button(dc, end_all, "End all", self.hover == Hit::EndAll, true);
             }
 
             let _ = BitBlt(hdc, 0, 0, rc.right, rc.bottom, Some(dc), 0, 0, SRCCOPY);

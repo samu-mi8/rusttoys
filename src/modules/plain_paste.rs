@@ -35,7 +35,7 @@ impl Module for PlainPaste {
         "Paste As Plain Text"
     }
     fn description(&self) -> &'static str {
-        "Incolla gli appunti come testo semplice, senza formattazione"
+        "Pastes the clipboard as plain text, without formatting"
     }
     fn glyph(&self) -> char {
         '\u{E77F}' // Paste
@@ -52,13 +52,21 @@ impl Module for PlainPaste {
             return;
         };
         // Re-setting the text drops every other clipboard format (HTML, RTF, images).
-        if !set_clipboard_text(HWND::default(), &text) || TIMER.load(Ordering::Relaxed) != 0 {
-            return;
+        if set_clipboard_text(HWND::default(), &text) {
+            paste_when_released();
         }
-        *STARTED.lock().unwrap() = Some(Instant::now());
-        let id = unsafe { SetTimer(None, 0, 15, Some(tick)) };
-        TIMER.store(id, Ordering::Relaxed);
     }
+}
+
+/// Sends `Ctrl+V` to the foreground window as soon as no modifier is held down (giving
+/// up after two seconds). Also used by Clipboard History.
+pub fn paste_when_released() {
+    if TIMER.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    *STARTED.lock().unwrap() = Some(Instant::now());
+    let id = unsafe { SetTimer(None, 0, 15, Some(tick)) };
+    TIMER.store(id, Ordering::Relaxed);
 }
 
 fn stop() {

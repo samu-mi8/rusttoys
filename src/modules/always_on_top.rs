@@ -69,7 +69,7 @@ impl Module for AlwaysOnTop {
         "Always On Top"
     }
     fn description(&self) -> &'static str {
-        "Tiene la finestra attiva sopra a tutte le altre, con un bordo colorato"
+        "Keeps the active window above all others, with a coloured border"
     }
     fn glyph(&self) -> char {
         '\u{E718}' // Pin

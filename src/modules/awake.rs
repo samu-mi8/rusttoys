@@ -21,7 +21,7 @@ impl Module for Awake {
         "Awake"
     }
     fn description(&self) -> &'static str {
-        "Impedisce al PC di andare in sospensione finché è acceso"
+        "Keeps the PC from going to sleep while switched on"
     }
     fn glyph(&self) -> char {
         '\u{E706}' // Brightness

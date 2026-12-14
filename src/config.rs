@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 const HEADER: &str = "\
 # RustToys configuration. Written by the Settings window; you can also edit it by hand
-# and pick \"Ricarica impostazioni\" from the tray menu.
+# and pick \"Reload settings\" from the tray menu.
 # Hotkeys: Ctrl / Alt / Shift / Win + A-Z, 0-9, F1-F24, Space, Enter, Tab, Esc, Backquote.
 ";
 

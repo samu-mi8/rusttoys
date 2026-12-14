@@ -5,7 +5,7 @@
 
 mod calc;
 mod index;
-mod matcher;
+pub(crate) mod matcher;
 mod windows;
 
 use std::collections::HashMap;
@@ -349,7 +349,7 @@ impl Launcher {
             if !cmd.is_empty() {
                 self.items.push(Item {
                     title: cmd.to_string(),
-                    subtitle: "Esegui nel Prompt dei comandi · Ctrl+Maiusc+Invio come amministratore".into(),
+                    subtitle: "Run in Command Prompt · Ctrl+Shift+Enter as administrator".into(),
                     action: Action::Shell(cmd.to_string()),
                     glyph: GLYPH_SHELL,
                 });
@@ -383,7 +383,7 @@ impl Launcher {
                 let result = calc::format(v, q.contains(','));
                 self.items.push(Item {
                     title: format!("= {result}"),
-                    subtitle: "Calcolatrice · Invio per copiare il risultato".into(),
+                    subtitle: "Calculator · Enter copies the result".into(),
                     action: Action::Copy(result),
                     glyph: GLYPH_CALC,
                 });
@@ -432,7 +432,7 @@ impl Launcher {
     fn app_item(&self, i: usize) -> Item {
         Item {
             title: self.apps[i].name.clone(),
-            subtitle: "Applicazione".into(),
+            subtitle: "App".into(),
             action: Action::App(i),
             glyph: GLYPH_APP,
         }
@@ -443,9 +443,9 @@ impl Launcher {
         Item {
             title: w.title.clone(),
             subtitle: if w.process.is_empty() {
-                "Finestra aperta".into()
+                "Open window".into()
             } else {
-                format!("Finestra aperta · {}", w.process)
+                format!("Open window · {}", w.process)
             },
             action: Action::Window(i),
             glyph: GLYPH_WINDOW,
@@ -619,7 +619,7 @@ impl Launcher {
                     dc,
                     self.fonts.query,
                     SUBTLE,
-                    "Cerca app e finestre, calcola 2+2, esegui > comando",
+                    "Search apps and windows, calculate 2+2, run > command",
                     RECT {
                         left: text_left,
                         top: 0,
@@ -955,7 +955,7 @@ impl crate::modules::Module for LauncherModule {
         "Launcher"
     }
     fn description(&self) -> &'static str {
-        "Apri app, passa a una finestra aperta (anche con <), calcola, esegui comandi con >"
+        "Open apps, switch to an open window (also with <), calculate, run commands with >"
     }
     fn glyph(&self) -> char {
         GLYPH_SEARCH

@@ -26,9 +26,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, IsIconic, LoadCursorW, PostMessageW, RegisterClassExW, SendMessageW, SetCursor,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HICON,
     HWND_TOP, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE, SW_SHOW,
-    WINDOW_EX_STYLE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_SYSCHAR, WM_SYSKEYDOWN,
-    WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    WHEEL_DELTA, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETICON,
+    WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 use crate::ui::{
@@ -104,6 +104,8 @@ pub struct Settings {
     /// Module whose hotkey is being recorded.
     capture: Option<usize>,
     hover: Hit,
+    /// How far the module list is scrolled, in physical pixels.
+    scroll: i32,
 }
 
 impl Settings {
@@ -140,10 +142,13 @@ impl Settings {
                 icons: [app_icon(scale(32, dpi)), app_icon(scale(16, dpi))],
                 capture: None,
                 hover: Hit::None,
+                scroll: 0,
             });
             let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-            let (w, h) = me.window_size(style);
             let work = mi.rcWork;
+            let (w, h) = me.window_size(style);
+            // Many modules: keep the window on screen and scroll the list instead.
+            let h = h.min((work.bottom - work.top) * 9 / 10);
             let x = work.left + (work.right - work.left - w) / 2;
             let y = work.top + ((work.bottom - work.top - h) / 2).max(0);
             let hwnd = CreateWindowExW(
@@ -220,8 +225,47 @@ impl Settings {
     }
 
     fn client_height(&self) -> i32 {
+        HEADER + self.cards_height() + FOOTER
+    }
+
+    /// Height of all module cards, in 96-DPI pixels.
+    fn cards_height(&self) -> i32 {
         let n = self.host().slots.len() as i32;
-        HEADER + n * (CARD_H + GAP) - GAP + FOOTER
+        n * (CARD_H + GAP) - GAP
+    }
+
+    /// Current client height, in physical pixels.
+    fn view_height(&self) -> i32 {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.hwnd, &mut rc);
+        }
+        rc.bottom
+    }
+
+    /// The part of the window where cards scroll, in physical pixels.
+    fn cards_area(&self) -> (i32, i32) {
+        (self.s(HEADER), self.view_height() - self.s(FOOTER))
+    }
+
+    fn max_scroll(&self) -> i32 {
+        let (top, bottom) = self.cards_area();
+        (self.s(self.cards_height()) - (bottom - top)).max(0)
+    }
+
+    fn scroll_by(&mut self, delta: i32) {
+        let next = (self.scroll + delta).clamp(0, self.max_scroll());
+        if next != self.scroll {
+            self.scroll = next;
+            let pt = unsafe {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut pt);
+                pt
+            };
+            self.hover = self.hit(pt);
+            self.refresh();
+        }
     }
 
     fn window_size(&self, style: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE) -> (i32, i32) {
@@ -241,7 +285,7 @@ impl Settings {
         let slot = &self.host().slots[i];
         let hk = slot.hotkey.as_ref()?;
         Some(if self.capture == Some(i) {
-            "Premi la combinazione…".into()
+            "Press the combination…".into()
         } else {
             hk.replace('+', " + ")
         })
@@ -252,7 +296,7 @@ impl Settings {
         let m = self.s(MARGIN);
         let mut cards = Vec::new();
         for i in 0..self.host().slots.len() {
-            let top = self.s(HEADER + i as i32 * (CARD_H + GAP));
+            let top = self.s(HEADER + i as i32 * (CARD_H + GAP)) - self.scroll;
             let card = RECT {
                 left: m,
                 top,
@@ -284,7 +328,7 @@ impl Settings {
             right: w - m,
             bottom: self.s(34 + TOGGLE_H),
         };
-        let h = self.s(self.client_height());
+        let h = self.view_height();
         let link = RECT {
             left: m,
             top: h - self.s(40),
@@ -300,7 +344,9 @@ impl Settings {
             let (cards, auto, link) = self.layout(dc);
             windows::Win32::Graphics::Gdi::ReleaseDC(Some(self.hwnd), dc);
             let inside = |r: &RECT| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
-            for (i, c) in cards.iter().enumerate() {
+            let (area_top, area_bottom) = self.cards_area();
+            let in_cards = pt.y >= area_top && pt.y < area_bottom;
+            for (i, c) in cards.iter().enumerate().filter(|_| in_cards) {
                 if inside(&c.toggle) {
                     return Hit::Toggle(i);
                 }
@@ -401,54 +447,6 @@ impl Settings {
             let host = self.host();
             let m = self.s(MARGIN);
 
-            // Header.
-            draw_text(
-                dc,
-                self.fonts.title,
-                TEXT,
-                "RustToys",
-                RECT {
-                    left: m,
-                    top: self.s(18),
-                    right: rc.right,
-                    bottom: self.s(60),
-                },
-                DT_LEFT | DT_VCENTER,
-            );
-            let on = host.slots.iter().filter(|s| s.enabled).count();
-            let summary = format!(
-                "{on} di {} moduli attivi  ·  {:.1} MB di memoria  ·  un solo processo",
-                host.slots.len(),
-                private_memory_mb()
-            );
-            draw_text(
-                dc,
-                self.fonts.body,
-                SUBTLE,
-                &summary,
-                RECT {
-                    left: m,
-                    top: self.s(62),
-                    right: rc.right - m,
-                    bottom: self.s(84),
-                },
-                DT_LEFT | DT_VCENTER,
-            );
-            draw_text(
-                dc,
-                self.fonts.body,
-                TEXT,
-                "Avvia con Windows",
-                RECT {
-                    left: m,
-                    top: auto.top - self.s(4),
-                    right: auto.left - self.s(12),
-                    bottom: auto.bottom + self.s(4),
-                },
-                DT_RIGHT | DT_VCENTER,
-            );
-            self.toggle(dc, auto, autostart::is_enabled(), self.hover == Hit::Autostart);
-
             // Module cards.
             for (i, (slot, l)) in host.slots.iter().zip(&cards).enumerate() {
                 round_rect(dc, l.card, self.s(8), CARD, None);
@@ -484,13 +482,10 @@ impl Settings {
                 );
                 let (desc, desc_color) = match slot.status {
                     HotkeyStatus::Busy => (
-                        "Scorciatoia già usata da un altro programma: cliccala per cambiarla",
+                        "Hotkey taken by another program: click it to pick another one",
                         DANGER,
                     ),
-                    HotkeyStatus::Invalid => (
-                        "Scorciatoia non valida: cliccala per registrarne una nuova",
-                        DANGER,
-                    ),
+                    HotkeyStatus::Invalid => ("Invalid hotkey: click it to record a new one", DANGER),
                     _ => (slot.module.description(), SUBTLE),
                 };
                 draw_text(
@@ -523,7 +518,96 @@ impl Settings {
                 self.toggle(dc, l.toggle, slot.enabled, self.hover == Hit::Toggle(i));
             }
 
-            // Footer.
+            // Header, drawn over the cards scrolled beneath it.
+            fill(
+                dc,
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: rc.right,
+                    bottom: self.s(HEADER),
+                },
+                BG,
+            );
+            draw_text(
+                dc,
+                self.fonts.title,
+                TEXT,
+                "RustToys",
+                RECT {
+                    left: m,
+                    top: self.s(18),
+                    right: rc.right,
+                    bottom: self.s(60),
+                },
+                DT_LEFT | DT_VCENTER,
+            );
+            let on = host.slots.iter().filter(|s| s.enabled).count();
+            let summary = format!(
+                "{on} of {} modules on  ·  {:.1} MB of memory  ·  one process",
+                host.slots.len(),
+                private_memory_mb()
+            );
+            draw_text(
+                dc,
+                self.fonts.body,
+                SUBTLE,
+                &summary,
+                RECT {
+                    left: m,
+                    top: self.s(62),
+                    right: rc.right - m,
+                    bottom: self.s(84),
+                },
+                DT_LEFT | DT_VCENTER,
+            );
+            draw_text(
+                dc,
+                self.fonts.body,
+                TEXT,
+                "Start with Windows",
+                RECT {
+                    left: m,
+                    top: auto.top - self.s(4),
+                    right: auto.left - self.s(12),
+                    bottom: auto.bottom + self.s(4),
+                },
+                DT_RIGHT | DT_VCENTER,
+            );
+            self.toggle(dc, auto, autostart::is_enabled(), self.hover == Hit::Autostart);
+
+            // Footer, also over the cards.
+            let (area_top, area_bottom) = self.cards_area();
+            fill(
+                dc,
+                RECT {
+                    left: 0,
+                    top: area_bottom,
+                    right: rc.right,
+                    bottom: rc.bottom,
+                },
+                BG,
+            );
+            let max = self.max_scroll();
+            if max > 0 {
+                // A thin scroll indicator to the right of the cards.
+                let track = area_bottom - area_top;
+                let content = track + max;
+                let thumb_h = (track * track / content).max(self.s(24));
+                let thumb_top = area_top + (track - thumb_h) * self.scroll / max;
+                round_rect(
+                    dc,
+                    RECT {
+                        left: rc.right - self.s(MARGIN) + self.s(8),
+                        top: thumb_top,
+                        right: rc.right - self.s(MARGIN) + self.s(12),
+                        bottom: thumb_top + thumb_h,
+                    },
+                    self.s(2),
+                    CHIP_HOVER,
+                    None,
+                );
+            }
             let link_color = if self.hover == Hit::ConfigLink {
                 TEXT
             } else {
@@ -533,7 +617,7 @@ impl Settings {
                 dc,
                 self.fonts.body,
                 link_color,
-                "Apri config.ini",
+                "Open config.ini",
                 link,
                 DT_LEFT | DT_VCENTER,
             );
@@ -607,6 +691,10 @@ impl Settings {
                 return Some(LRESULT(1));
             },
             WM_LBUTTONUP => self.click(point()),
+            WM_MOUSEWHEEL => {
+                let notches = (wp.0 >> 16 & 0xFFFF) as i16 as i32 / WHEEL_DELTA as i32;
+                self.scroll_by(-notches * self.s(CARD_H + GAP));
+            }
             WM_KEYDOWN | WM_SYSKEYDOWN if self.capture.is_some() => {
                 self.record_key(wp.0 as u32);
                 self.refresh();
@@ -619,6 +707,7 @@ impl Settings {
             }
             WM_DPICHANGED => unsafe {
                 self.dpi = (wp.0 & 0xFFFF) as u32;
+                self.scroll = 0;
                 self.fonts.delete();
                 self.fonts = Fonts::new(self.dpi);
                 let r = &*(lp.0 as *const RECT);

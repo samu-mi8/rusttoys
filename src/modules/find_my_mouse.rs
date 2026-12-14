@@ -69,7 +69,7 @@ impl Module for FindMyMouse {
         "Find My Mouse"
     }
     fn description(&self) -> &'static str {
-        "Scurisce lo schermo e illumina il cursore, per ritrovarlo al volo"
+        "Dims the screen and puts a spotlight on the cursor, to find it at once"
     }
     fn glyph(&self) -> char {
         '\u{E962}' // Mouse
