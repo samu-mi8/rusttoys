@@ -7,12 +7,15 @@ pub mod always_on_top;
 pub mod awake;
 pub mod clipboard_history;
 pub mod color_picker;
+pub mod crop_and_lock;
 pub mod file_locksmith;
 pub mod find_my_mouse;
 pub mod image_resizer;
+pub mod keyboard_manager;
 pub mod launcher;
 pub mod mouse_highlighter;
 pub mod plain_paste;
+pub mod screen_ruler;
 pub mod text_extractor;
 
 use crate::config::Config;
@@ -56,10 +59,13 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(always_on_top::AlwaysOnTop::default()),
         Box::new(color_picker::ColorPicker::default()),
         Box::new(text_extractor::TextExtractor),
+        Box::new(screen_ruler::ScreenRuler::default()),
+        Box::new(crop_and_lock::CropAndLock),
         Box::new(plain_paste::PlainPaste),
         Box::new(clipboard_history::ClipboardHistory::default()),
         Box::new(find_my_mouse::FindMyMouse),
         Box::new(mouse_highlighter::MouseHighlighter::default()),
+        Box::new(keyboard_manager::KeyboardManager::default()),
         Box::new(file_locksmith::FileLocksmith),
         Box::new(image_resizer::ImageResizer::default()),
         Box::new(awake::Awake),

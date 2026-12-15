@@ -3,10 +3,10 @@
 A PowerToys-style suite of Windows utilities, written in Rust to stay out of the way:
 **one native process, no .NET, no WebView, no GPU, zero CPU while idle.**
 
-| | RustToys 0.3 (11 modules) | PowerToys |
+| | RustToys 0.4 (14 modules) | PowerToys |
 |---|---|---|
 | Processes | 1 | one per module, plus helpers (11 on the dev machine) |
-| Executable | ~620 KB, no installer | hundreds of MB installed |
+| Executable | ~690 KB, no installer | hundreds of MB installed |
 | Private memory | ~6–9 MB idle, ~9–13 MB while a tool is open | Command Palette alone ~60 MB |
 | CPU while idle | 0 (blocked in `GetMessageW`) | background timers and services |
 
@@ -21,10 +21,13 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Always On Top** | `Win+Ctrl+T` | Pins the active window above all others and outlines it; press again to unpin |
 | **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX or RGB) |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
+| **Screen Ruler** | `Win+Alt+M` | Measures on screen in pixels: hover to find the edges around the cursor, drag for a box |
+| **Crop And Lock** | `Win+Alt+T` | Crops part of the active window into a small live copy that stays on top |
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
 | **Clipboard History** | `Win+Alt+V` | Remembers the last texts you copied (in memory only) and pastes any of them again |
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
 | **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue) |
+| **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), rules in `config.ini` |
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
@@ -51,6 +54,46 @@ the mouse wheel when it does not fit on screen.
 
 Arrow keys move the cursor by one pixel, `Enter`/`Space` or a click copies, right click or
 `Esc` (or the hotkey again) cancels. The click is swallowed, so nothing underneath reacts.
+
+### Screen Ruler details
+
+The hotkey freezes every monitor. Hovering shows the run of similar colour around the cursor,
+left to right and top to bottom, as `width × height`: point inside a button and you get the
+button's size. Dragging measures a rectangle instead. A click, `Enter` or the end of a drag
+copies the measurement (`120 × 32`); arrow keys move the cursor by one pixel; `Esc` or a
+right click cancels. How different a colour must be to count as an edge is
+`screen_ruler.tolerance` (0-255, default 30). Sizes are in physical pixels.
+
+### Crop And Lock details
+
+Press the hotkey with the window you care about in front, then drag over the part to keep:
+it becomes a small window of its own, always on top, showing that part **live** (a progress
+bar, a chat, a video). The copy is a DWM thumbnail: the compositor draws it straight from
+the original window, so no pixels are copied and RustToys does no work to keep it updated.
+Resize the copy and the content scales with it; click it to bring the original to the
+front. It closes by itself when the original window closes.
+
+### Keyboard Manager details
+
+Rules go in `config.ini`, separated by `;`, and apply after "Reload settings":
+
+```ini
+[keyboard_manager]
+remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; RAlt -> RCtrl; ScrollLock -> None
+```
+
+- A key mapped to a key is held down for as long as the original, so modifiers work too
+  (`RAlt -> RCtrl`) and other modifiers combine with it (`Shift+CapsLock` sends `Shift+Esc`).
+- A shortcut, or a key mapped to a shortcut, is sent as one press with exactly the target's
+  modifiers: `Ctrl+Q -> Alt+F4` releases `Ctrl` for the moment, without opening menus.
+- `-> None` disables a key. Generic modifiers (`Ctrl`) match both sides; `LCtrl`/`RCtrl`
+  only one. Key names: letters, digits, `F1`-`F24`, `Num0`-`Num9`, arrows, `Home`, `End`,
+  `PgUp`, `PgDn`, `Insert`, `Delete`, `Backspace`, `Tab`, `Enter`, `Space`, `Esc`, `CapsLock`,
+  `NumLock`, `ScrollLock`, `Pause`, `PrintScreen`, `Apps`, media and volume keys.
+
+Rules that cannot be read are reported in a notification and skipped. The keyboard hook runs
+on a thread of its own, so a busy window can never delay typing, and exists only while the
+module is on and has rules. Keys RustToys sends are marked, so rules never chain.
 
 ### Clipboard History details
 
@@ -109,7 +152,8 @@ The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) 
 `rusttoys.exe --run <module> [argument]` activates a module in the running instance, as
 its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
 `launcher`, `always_on_top`, `color_picker`, `text_extractor`, `plain_paste`,
-`clipboard_history`, `find_my_mouse`, `mouse_highlighter`, `file_locksmith` and
+`screen_ruler`, `crop_and_lock`, `clipboard_history`, `find_my_mouse`,
+`mouse_highlighter`, `keyboard_manager`, `file_locksmith` and
 `image_resizer` (both take a path: `--run image_resizer "C:\photo.jpg"`).
 
 ## Design
@@ -122,8 +166,8 @@ its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. 
 - **Modules** (`src/modules/`) implement one trait and **hold resources only while
   enabled or in use**: the Always On Top WinEvent hook exists only while a window is pinned,
   the Color Picker's low-level hooks only while picking, the Mouse Highlighter's only while
-  highlighting, the Text Extractor's screenshot only while selecting. A disabled module
-  costs a few bytes.
+  highlighting, the Keyboard Manager's only while it has rules, the Text Extractor's and
+  Screen Ruler's screenshots only while open. A disabled module costs a few bytes.
 - **Settings** live in `%APPDATA%\RustToys\config.ini` (plain INI written by the Settings
   window, also editable by hand + "Reload settings" in the tray menu); launcher usage
   counts in `usage.tsv` next to it.
@@ -139,9 +183,9 @@ src/
   modules/
     mod.rs           Module trait + list
     launcher/        app index, open windows, matcher, calculator, UI
-    always_on_top.rs color_picker.rs text_extractor.rs awake.rs
-    plain_paste.rs clipboard_history.rs find_my_mouse.rs mouse_highlighter.rs
-    file_locksmith.rs image_resizer.rs
+    always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
+    crop_and_lock.rs plain_paste.rs clipboard_history.rs find_my_mouse.rs
+    mouse_highlighter.rs keyboard_manager.rs file_locksmith.rs image_resizer.rs awake.rs
 ```
 
 ### Adding a module
@@ -169,6 +213,12 @@ radius = 22
 left_color = #FFD60A
 right_color = #3BA0FF
 opacity = 60        ; percent
+
+[screen_ruler]
+tolerance = 30      ; 0-255, how different a colour is an edge
+
+[keyboard_manager]
+remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4
 
 [image_resizer]
 presets = Small 854x480; Medium 1366x768; Large 1920x1080; Phone 320x568; Half 50%
@@ -199,12 +249,12 @@ OneDrive with `CARGO_TARGET_DIR`.
 
 - [ ] **Window layouts** (FancyZones-like): drag a window with `Shift` held onto a zone of a
       per-monitor grid; layouts edited in a small GDI editor.
-- [ ] **Keyboard Manager**: remap a key or a shortcut to another (`CapsLock` → `Esc`), on a
+- [x] **Keyboard Manager**: remap a key or a shortcut to another (`CapsLock` → `Esc`), on a
       dedicated hook thread so a busy UI never delays typing.
 - [ ] **Peek**: `Ctrl+Space` on a file in Explorer previews it (images, text, PDF through the
       shell preview handlers) without opening an app.
-- [ ] **Screen Ruler**: measure the distance between edges on screen, in pixels.
-- [ ] **Crop And Lock**: keep a live, cropped thumbnail of part of a window (DWM thumbnails,
+- [x] **Screen Ruler**: measure the distance between edges on screen, in pixels.
+- [x] **Crop And Lock**: keep a live, cropped thumbnail of part of a window (DWM thumbnails,
       no copying of pixels).
 - [ ] **Quick Accent**: hold a letter and press `Space` to pick `à á â ä…`.
 - [ ] **Workspaces**: save a set of apps with their window positions and restore it with one
@@ -213,6 +263,9 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] **Mouse Jump**: jump across large or multiple monitors by clicking on a thumbnail of
       the desktop.
 - [ ] **New+**: "New from template" in Explorer's context menu, from a folder of templates.
+- [ ] **Text snippets**: type an abbreviation (`;mail`) and it expands into a longer text.
+- [ ] **Hosts File Editor**: view and toggle entries of the `hosts` file, elevating only to save.
+- [ ] **Environment Variables**: edit user and system variables, with `PATH` as a list.
 
 ### Improvements to existing modules
 
@@ -225,6 +278,12 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] Color Picker: history of picked colours, HSL and other formats.
 - [ ] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
+- [ ] Keyboard Manager: rules that apply only in some apps, remapping a key to a text, an
+      editor for the rules in the Settings window.
+- [ ] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
+      scaled monitors, a guide that stays on screen.
+- [ ] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
+      used, opacity and click-through for the copy.
 
 ### Settings and project
 

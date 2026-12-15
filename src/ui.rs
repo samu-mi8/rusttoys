@@ -3,9 +3,12 @@
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, GetTextExtentPoint32W,
-    RoundRect, SelectObject, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DRAW_TEXT_FORMAT, DT_NOPREFIX, DT_SINGLELINE, HDC, HFONT, OUT_DEFAULT_PRECIS, PS_SOLID,
+    AlphaBlend, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, FillRect, GdiFlush, GetDC, GetTextExtentPoint32W,
+    ReleaseDC, RoundRect, SelectObject, SetPixel, SetTextColor, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, BLENDFUNCTION, CAPTUREBLT, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_NOPREFIX, DT_SINGLELINE, HBITMAP, HDC, HFONT, HGDIOBJ,
+    OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY,
 };
 
 use crate::util::{rgb, scale, utf16};
@@ -87,4 +90,111 @@ pub fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
 
 pub fn contains(r: &RECT, x: i32, y: i32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+
+/// A frozen copy of part of the screen, in a 32-bit top-down DIB whose pixels can be
+/// read directly (`0x00RRGGBB`). Freed on drop.
+pub struct ScreenShot {
+    pub dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl ScreenShot {
+    /// Copies the screen rectangle `r` (virtual-screen coordinates).
+    pub fn take(r: RECT) -> Option<Self> {
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        unsafe {
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width,
+                    biHeight: -height,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits = std::ptr::null_mut();
+            let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
+            let dc = CreateCompatibleDC(None);
+            let old = SelectObject(dc, bmp.into());
+            let screen = GetDC(None);
+            let _ = BitBlt(
+                dc,
+                0,
+                0,
+                width,
+                height,
+                Some(screen),
+                r.left,
+                r.top,
+                SRCCOPY | CAPTUREBLT,
+            );
+            ReleaseDC(None, screen);
+            let _ = GdiFlush();
+            Some(Self {
+                dc,
+                bmp,
+                old,
+                bits: bits as *mut u32,
+                width,
+                height,
+            })
+        }
+    }
+
+    pub fn pixels(&self) -> &[u32] {
+        unsafe { std::slice::from_raw_parts(self.bits, (self.width * self.height) as usize) }
+    }
+}
+
+impl Drop for ScreenShot {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+/// Darkens `r` of `dc` by blending black at `alpha` (0-255).
+pub fn dim(dc: HDC, r: RECT, alpha: u8) {
+    unsafe {
+        let black_dc = CreateCompatibleDC(Some(dc));
+        let black = CreateCompatibleBitmap(dc, 1, 1);
+        let old = SelectObject(black_dc, black.into());
+        SetPixel(black_dc, 0, 0, COLORREF(0));
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: alpha,
+            AlphaFormat: 0,
+        };
+        let _ = AlphaBlend(
+            dc,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            black_dc,
+            0,
+            0,
+            1,
+            1,
+            blend,
+        );
+        SelectObject(black_dc, old);
+        let _ = DeleteObject(black.into());
+        let _ = DeleteDC(black_dc);
+    }
 }
