@@ -14,9 +14,12 @@ pub mod image_resizer;
 pub mod keyboard_manager;
 pub mod launcher;
 pub mod mouse_highlighter;
+pub mod mouse_jump;
 pub mod plain_paste;
+pub mod quick_accent;
 pub mod screen_ruler;
 pub mod text_extractor;
+pub mod text_snippets;
 
 use crate::config::Config;
 
@@ -63,8 +66,11 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(crop_and_lock::CropAndLock),
         Box::new(plain_paste::PlainPaste),
         Box::new(clipboard_history::ClipboardHistory::default()),
+        Box::new(text_snippets::TextSnippets::default()),
+        Box::new(quick_accent::QuickAccent::default()),
         Box::new(find_my_mouse::FindMyMouse),
         Box::new(mouse_highlighter::MouseHighlighter::default()),
+        Box::new(mouse_jump::MouseJump),
         Box::new(keyboard_manager::KeyboardManager::default()),
         Box::new(file_locksmith::FileLocksmith),
         Box::new(image_resizer::ImageResizer::default()),

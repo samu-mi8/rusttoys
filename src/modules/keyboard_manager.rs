@@ -13,27 +13,14 @@
 //! is on and has at least one rule.
 
 use std::collections::HashSet;
-use std::sync::{mpsc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::Mutex;
 
-use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
-};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
-    UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::INPUT;
 
 use super::Module;
 use crate::config::Config;
+use crate::keys::{self, HookThread, KeyEvent};
 
-/// Marks the events we inject, so the hook lets them through untouched.
-const MAGIC: usize = 0x5254_4B4D; // "RTKM"
 /// An unassigned virtual key, tapped before releasing Alt or Win so that the release
 /// does not open the menu bar or the Start menu.
 const DUMMY: u16 = 0xE8;
@@ -72,7 +59,7 @@ struct Rule {
 
 #[derive(Default)]
 pub struct KeyboardManager {
-    hook: Option<(u32, JoinHandle<()>)>,
+    hook: Option<HookThread>,
 }
 
 impl Module for KeyboardManager {
@@ -107,12 +94,7 @@ impl Module for KeyboardManager {
         }
     }
     fn disable(&mut self) {
-        if let Some((thread, handle)) = self.hook.take() {
-            unsafe {
-                let _ = PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0));
-            }
-            let _ = handle.join();
-        }
+        self.hook = None; // dropping it unhooks
     }
     fn activate(&mut self) {
         let text = if self.hook.is_some() {
@@ -288,68 +270,30 @@ struct HookState {
 /// Touched only by the hook thread; a mutex because a static needs one.
 static STATE: Mutex<Option<HookState>> = Mutex::new(None);
 
-fn start(rules: Vec<Rule>) -> Option<(u32, JoinHandle<()>)> {
-    let (tx, rx) = mpsc::channel();
-    let handle = std::thread::spawn(move || unsafe {
-        *STATE.lock().unwrap() = Some(HookState {
-            rules,
-            swallowed: HashSet::new(),
-            held: Vec::new(),
-        });
-        let hinst = GetModuleHandleW(None).unwrap_or_default();
-        let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), Some(hinst.into()), 0) else {
-            let _ = tx.send(None);
-            return;
-        };
-        let _ = tx.send(Some(GetCurrentThreadId()));
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            DispatchMessageW(&msg);
-        }
-        let _ = UnhookWindowsHookEx(hook);
-        // Release anything we are still holding down for the user.
-        let held = STATE.lock().unwrap().take().map(|st| st.held).unwrap_or_default();
-        let ups: Vec<INPUT> = held.iter().map(|&(_, to)| key_input(to, false)).collect();
-        if !ups.is_empty() {
-            SendInput(&ups, size_of::<INPUT>() as i32);
-        }
-    });
-    match rx.recv() {
-        Ok(Some(thread)) => Some((thread, handle)),
-        _ => {
-            let _ = handle.join();
-            None
-        }
-    }
-}
-
-fn is_extended(vk: u16) -> bool {
-    matches!(
-        vk,
-        0x21..=0x28 | 0x2C | 0x2D | 0x2E | 0x5B | 0x5C | 0x5D | 0x6F | 0x90 | 0xA3 | 0xA5 | 0xA6..=0xB7
+fn start(rules: Vec<Rule>) -> Option<HookThread> {
+    HookThread::start(
+        on_key,
+        move || {
+            *STATE.lock().unwrap() = Some(HookState {
+                rules,
+                swallowed: HashSet::new(),
+                held: Vec::new(),
+            })
+        },
+        || {
+            // Release anything we are still holding down for the user.
+            let held = STATE.lock().unwrap().take().map(|st| st.held).unwrap_or_default();
+            let ups: Vec<INPUT> = held.iter().map(|&(_, to)| keys::key(to, false)).collect();
+            keys::send(&ups);
+        },
     )
 }
 
-fn key_input(vk: u16, down: bool) -> INPUT {
-    let mut flags = KEYBD_EVENT_FLAGS(0);
-    if !down {
-        flags |= KEYEVENTF_KEYUP;
-    }
-    if is_extended(vk) {
-        flags |= KEYEVENTF_EXTENDEDKEY;
-    }
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: VIRTUAL_KEY(vk),
-                wScan: unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: MAGIC,
-            },
-        },
-    }
+fn on_key(e: KeyEvent) -> bool {
+    // try_lock: never block typing, even if the hook were re-entered.
+    STATE
+        .try_lock()
+        .is_ok_and(|mut st| st.as_mut().is_some_and(|st| handle_key(st, e.vk, e.down)))
 }
 
 /// The specific modifier keys held down right now.
@@ -357,7 +301,7 @@ fn held_modifiers() -> Vec<u16> {
     MODIFIER_KEYS
         .iter()
         .flat_map(|(_, keys)| keys.iter().copied())
-        .filter(|&k| unsafe { GetAsyncKeyState(k as i32) } < 0)
+        .filter(|&k| keys::is_down(k))
         .collect()
 }
 
@@ -375,27 +319,27 @@ fn tap_sequence(held: &[u16], to: Combo) -> Vec<INPUT> {
         .filter(|&k| to.mods & modifier_bit(k) == 0)
         .collect();
     if released.iter().any(|&k| modifier_bit(k) & (ALT | WIN) != 0) {
-        seq.push(key_input(DUMMY, true));
-        seq.push(key_input(DUMMY, false));
+        seq.push(keys::key(DUMMY, true));
+        seq.push(keys::key(DUMMY, false));
     }
-    seq.extend(released.iter().map(|&k| key_input(k, false)));
+    seq.extend(released.iter().map(|&k| keys::key(k, false)));
     let held_mask = mask_of(held);
     let pressed: Vec<u16> = MODIFIER_KEYS
         .iter()
         .filter(|(bit, _)| to.mods & bit != 0 && held_mask & bit == 0)
         .map(|(_, keys)| keys[0])
         .collect();
-    seq.extend(pressed.iter().map(|&k| key_input(k, true)));
-    seq.push(key_input(concrete(to.vk), true));
-    seq.push(key_input(concrete(to.vk), false));
-    seq.extend(pressed.iter().rev().map(|&k| key_input(k, false)));
+    seq.extend(pressed.iter().map(|&k| keys::key(k, true)));
+    seq.push(keys::key(concrete(to.vk), true));
+    seq.push(keys::key(concrete(to.vk), false));
+    seq.extend(pressed.iter().rev().map(|&k| keys::key(k, false)));
     if pressed.iter().any(|&k| modifier_bit(k) & (ALT | WIN) != 0) {
         // Releasing an Alt or Win we pressed must not open a menu either.
         let at = seq.len() - pressed.len();
-        seq.insert(at, key_input(DUMMY, false));
-        seq.insert(at, key_input(DUMMY, true));
+        seq.insert(at, keys::key(DUMMY, false));
+        seq.insert(at, keys::key(DUMMY, true));
     }
-    seq.extend(released.iter().map(|&k| key_input(k, true)));
+    seq.extend(released.iter().map(|&k| keys::key(k, true)));
     seq
 }
 
@@ -404,7 +348,7 @@ fn handle_key(state: &mut HookState, vk: u16, down: bool) -> bool {
     if !down {
         if let Some(i) = state.held.iter().position(|&(from, _)| from == vk) {
             let (_, to) = state.held.remove(i);
-            send(&[key_input(to, false)]);
+            keys::send(&[keys::key(to, false)]);
             return true;
         }
         return state.swallowed.remove(&vk);
@@ -438,47 +382,21 @@ fn handle_key(state: &mut HookState, vk: u16, down: bool) -> bool {
             if !state.held.iter().any(|&(f, _)| f == vk) {
                 state.held.push((vk, to));
             }
-            send(&[key_input(to, true)]); // auto-repeat repeats the injected key
+            keys::send(&[keys::key(to, true)]); // auto-repeat repeats the injected key
         }
         Target::Combo(to) => {
             let others: Vec<u16> = held.into_iter().filter(|&k| k != vk).collect();
-            send(&tap_sequence(&others, to));
+            keys::send(&tap_sequence(&others, to));
             state.swallowed.insert(vk);
         }
     }
     true
 }
 
-fn send(inputs: &[INPUT]) {
-    unsafe {
-        SendInput(inputs, size_of::<INPUT>() as i32);
-    }
-}
-
-unsafe extern "system" fn keyboard_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    if code >= 0 {
-        let info = &*(lp.0 as *const KBDLLHOOKSTRUCT);
-        if info.dwExtraInfo != MAGIC {
-            let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-            let up = matches!(wp.0 as u32, WM_KEYUP | WM_SYSKEYUP);
-            if down || up {
-                // try_lock: never block typing, even if the hook were re-entered.
-                let swallow = STATE.try_lock().is_ok_and(|mut st| {
-                    st.as_mut()
-                        .is_some_and(|st| handle_key(st, info.vkCode as u16, down))
-                });
-                if swallow {
-                    return LRESULT(1);
-                }
-            }
-        }
-    }
-    CallNextHookEx(None, code, wp, lp)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_KEYUP;
 
     #[test]
     fn parses_rules() {

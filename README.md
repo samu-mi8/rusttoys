@@ -3,10 +3,10 @@
 A PowerToys-style suite of Windows utilities, written in Rust to stay out of the way:
 **one native process, no .NET, no WebView, no GPU, zero CPU while idle.**
 
-| | RustToys 0.4 (14 modules) | PowerToys |
+| | RustToys 0.5 (17 modules) | PowerToys |
 |---|---|---|
 | Processes | 1 | one per module, plus helpers (11 on the dev machine) |
-| Executable | ~690 KB, no installer | hundreds of MB installed |
+| Executable | ~770 KB, no installer | hundreds of MB installed |
 | Private memory | ~6–9 MB idle, ~9–13 MB while a tool is open | Command Palette alone ~60 MB |
 | CPU while idle | 0 (blocked in `GetMessageW`) | background timers and services |
 
@@ -25,8 +25,11 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Crop And Lock** | `Win+Alt+T` | Crops part of the active window into a small live copy that stays on top |
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
 | **Clipboard History** | `Win+Alt+V` | Remembers the last texts you copied (in memory only) and pastes any of them again |
+| **Text Snippets** | — | Type an abbreviation (`;mail`) and it becomes a longer text, in any app *(off by default)* |
+| **Quick Accent** | — | Hold a letter and tap `Space` to pick `è é ê ë…` *(off by default)* |
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
 | **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue) |
+| **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
 | **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), rules in `config.ini` |
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
@@ -108,6 +111,48 @@ The hotkey opens the list next to the text caret (or the mouse, in apps without 
 caret): type to filter, `↑ ↓` to choose, `Enter` or a click pastes into the window that was
 active, `Del` forgets an entry, `Esc` clears the filter and then closes.
 
+### Text Snippets details
+
+Each key of the `[text_snippets]` section is an abbreviation (after the prefix) and its
+value the text it becomes:
+
+```ini
+[text_snippets]
+enabled = true
+prefix = ;
+mail = name@example.com
+sig = Best regards,\nSamuele
+today = {date}
+```
+
+Typing `;mail` anywhere replaces it with the address. In texts, `\n` is a new line, `\t` a
+tab and `\\` a backslash; `{date}` and `{time}` become today's date and the time in your
+Windows format. Abbreviations only expand at the start of a word (`x;mail` does not), are
+lowercase (INI keys are), and a short one fires as soon as it is typed, so `;m` would hide
+`;mail`. The text is typed as Unicode input, so it works whatever the keyboard layout.
+
+To recognise abbreviations the module keeps the last 40 characters typed, **in memory
+only**, and forgets them on `Enter`, `Tab`, arrow keys, shortcuts and when another window
+comes to the front. It is off by default; its keyboard hook runs only while it is on and
+has snippets.
+
+### Quick Accent details
+
+Hold a letter and tap `Space`: a strip of accented letters appears above the text caret
+(`è é ê ë ē ė ę ě` for `e`). Each `Space` moves to the next (`Shift+Space` or the arrow keys
+move either way); releasing the letter types the chosen one in place of the letter. `Esc`
+keeps the plain letter. `Shift` or `Caps Lock` give capitals (`É`).
+
+The strip opens only once the letter has been held for `quick_accent.delay_ms` (250 ms),
+so typing fast ("la casa") never triggers it. While the module is on, a held letter does
+not auto-repeat. Letters: `a c d e g i l n o r s t u y z`. Off by default.
+
+### Mouse Jump details
+
+The hotkey shows the whole desktop, every monitor outlined, in a picture half the size of
+the current monitor and centred on the cursor. Click a spot and the cursor jumps there;
+`Esc`, a right click or clicking elsewhere closes it. Handy on big or multiple monitors.
+
 ### Mouse Highlighter details
 
 The hotkey switches highlighting on (a white blip under the cursor confirms it) and off.
@@ -152,8 +197,8 @@ The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) 
 `rusttoys.exe --run <module> [argument]` activates a module in the running instance, as
 its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
 `launcher`, `always_on_top`, `color_picker`, `text_extractor`, `plain_paste`,
-`screen_ruler`, `crop_and_lock`, `clipboard_history`, `find_my_mouse`,
-`mouse_highlighter`, `keyboard_manager`, `file_locksmith` and
+`screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
+`find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `keyboard_manager`, `file_locksmith` and
 `image_resizer` (both take a path: `--run image_resizer "C:\photo.jpg"`).
 
 ## Design
@@ -166,8 +211,13 @@ its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. 
 - **Modules** (`src/modules/`) implement one trait and **hold resources only while
   enabled or in use**: the Always On Top WinEvent hook exists only while a window is pinned,
   the Color Picker's low-level hooks only while picking, the Mouse Highlighter's only while
-  highlighting, the Keyboard Manager's only while it has rules, the Text Extractor's and
-  Screen Ruler's screenshots only while open. A disabled module costs a few bytes.
+  highlighting, the Keyboard Manager's only while it has rules, the Text Extractor's,
+  Screen Ruler's and Mouse Jump's screenshots only while open. A disabled module costs a
+  few bytes.
+- **Keyboard hooks** (`src/keys.rs`): Keyboard Manager, Quick Accent and Text Snippets each
+  run their low-level hook on a thread of their own, so a busy window never delays typing.
+  Every key RustToys sends is tagged and ignored by all of them: one module's output is
+  never another's input.
 - **Settings** live in `%APPDATA%\RustToys\config.ini` (plain INI written by the Settings
   window, also editable by hand + "Reload settings" in the tray menu); launcher usage
   counts in `usage.tsv` next to it.
@@ -178,14 +228,16 @@ src/
   settings.rs        Settings window
   config.rs          INI load/save
   hotkey.rs          "Win+Ctrl+T" <-> RegisterHotKey
+  keys.rs            keyboard hook threads, sending keys and text
   ui.rs              shared GDI drawing helpers and palette
   tray.rs, autostart.rs, util.rs
   modules/
     mod.rs           Module trait + list
     launcher/        app index, open windows, matcher, calculator, UI
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
-    crop_and_lock.rs plain_paste.rs clipboard_history.rs find_my_mouse.rs
-    mouse_highlighter.rs keyboard_manager.rs file_locksmith.rs image_resizer.rs awake.rs
+    crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
+    quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
+    keyboard_manager.rs file_locksmith.rs image_resizer.rs awake.rs
 ```
 
 ### Adding a module
@@ -196,6 +248,8 @@ hotkey registration, the tray entry and the Settings card.
 
 ## Configuration
 
+Comments go on lines of their own (`;` or `#` first): anything after `=` is the value.
+
 ```ini
 [launcher]
 enabled = true
@@ -203,7 +257,8 @@ hotkey = Alt+Space
 max_rows = 8
 
 [color_picker]
-format = hex        ; or rgb
+; hex or rgb
+format = hex
 
 [clipboard_history]
 max_items = 30
@@ -212,10 +267,15 @@ max_items = 30
 radius = 22
 left_color = #FFD60A
 right_color = #3BA0FF
-opacity = 60        ; percent
+; percent
+opacity = 60
 
 [screen_ruler]
-tolerance = 30      ; 0-255, how different a colour is an edge
+; 0-255, how different a colour must be to count as an edge
+tolerance = 30
+
+[quick_accent]
+delay_ms = 250
 
 [keyboard_manager]
 remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4
@@ -256,16 +316,23 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] **Screen Ruler**: measure the distance between edges on screen, in pixels.
 - [x] **Crop And Lock**: keep a live, cropped thumbnail of part of a window (DWM thumbnails,
       no copying of pixels).
-- [ ] **Quick Accent**: hold a letter and press `Space` to pick `à á â ä…`.
+- [x] **Quick Accent**: hold a letter and press `Space` to pick `à á â ä…`.
 - [ ] **Workspaces**: save a set of apps with their window positions and restore it with one
       hotkey.
 - [ ] **Shortcut Guide**: hold `Win` to see the Windows and RustToys shortcuts.
-- [ ] **Mouse Jump**: jump across large or multiple monitors by clicking on a thumbnail of
+- [x] **Mouse Jump**: jump across large or multiple monitors by clicking on a thumbnail of
       the desktop.
 - [ ] **New+**: "New from template" in Explorer's context menu, from a folder of templates.
-- [ ] **Text snippets**: type an abbreviation (`;mail`) and it expands into a longer text.
+- [x] **Text snippets**: type an abbreviation (`;mail`) and it expands into a longer text.
 - [ ] **Hosts File Editor**: view and toggle entries of the `hosts` file, elevating only to save.
 - [ ] **Environment Variables**: edit user and system variables, with `PATH` as a list.
+- [ ] **Registry Preview**: open a `.reg` file and see, key by key, what it would change
+      before importing it.
+- [ ] **Zoom**: magnify the area around the cursor while a hotkey is held (presentations).
+- [ ] **Window walker**: `Alt+Tab` replacement with search, built on the Launcher's window
+      list.
+- [ ] **Power menu**: one hotkey for lock, sleep, restart, shut down and turning the screen
+      off.
 
 ### Improvements to existing modules
 
@@ -282,6 +349,11 @@ OneDrive with `CARGO_TARGET_DIR`.
       editor for the rules in the Settings window.
 - [ ] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
+- [ ] Text Snippets: snippets from the clipboard (`{clipboard}`), cursor placement inside
+      the text, per-app snippets, an editor in the Settings window.
+- [ ] Quick Accent: symbols and currencies (`€ £ ¥`, `– —`, `« »`), a choice of languages
+      to order the letters, a configurable activation key.
+- [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
 - [ ] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
       used, opacity and click-through for the copy.
 

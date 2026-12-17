@@ -9,6 +9,7 @@
 mod autostart;
 mod config;
 mod hotkey;
+mod keys;
 mod modules;
 mod settings;
 mod tray;

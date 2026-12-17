@@ -62,6 +62,19 @@ impl Config {
             .unwrap_or(default)
     }
 
+    /// Every `key -> value` of a section (keys without the `section.` prefix).
+    pub fn section(&self, section: &str) -> Vec<(String, String)> {
+        let prefix = format!("{section}.");
+        self.values
+            .iter()
+            .filter_map(|(k, v)| Some((k.strip_prefix(&prefix)?.to_string(), v.clone())))
+            .collect()
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.values.contains_key(key)
+    }
+
     pub fn set(&mut self, key: &str, value: impl ToString) {
         self.values.insert(key.to_string(), value.to_string());
     }

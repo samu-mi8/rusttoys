@@ -935,7 +935,7 @@ impl Drop for State {
 
 /// Bottom-left corner of the text caret of `target` (screen coordinates) and its height,
 /// or the mouse position for apps without a Win32 caret (browsers, most modern apps).
-fn caret_or_cursor(target: HWND) -> (POINT, i32) {
+pub(crate) fn caret_or_cursor(target: HWND) -> (POINT, i32) {
     unsafe {
         let thread = GetWindowThreadProcessId(target, None);
         let mut info = GUITHREADINFO {
