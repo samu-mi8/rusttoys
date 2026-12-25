@@ -74,6 +74,16 @@ pub fn enumerate() -> Vec<OpenWindow> {
     walk.found
 }
 
+/// One window as `enumerate` would list it, or `None` if `enumerate` would skip it.
+pub fn describe_one(hwnd: HWND) -> Option<OpenWindow> {
+    let mut walk = Walk {
+        own_pid: std::process::id(),
+        images: HashMap::new(),
+        found: Vec::new(),
+    };
+    unsafe { describe(hwnd, &mut walk) }
+}
+
 unsafe extern "system" fn visit(hwnd: HWND, lp: LPARAM) -> BOOL {
     let walk = &mut *(lp.0 as *mut Walk);
     if let Some(w) = describe(hwnd, walk) {

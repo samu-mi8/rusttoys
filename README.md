@@ -32,6 +32,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue) |
 | **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
 | **Zoom** | `Win+Shift+Z` | Magnifies the screen around the cursor for presentations; wheel or `+`/`-` change the level |
+| **Workspaces** | `Win+Ctrl+Alt+W` | Saves the open app windows and where they are under a name; restoring moves them back and starts the missing apps |
 | **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), rules in `config.ini` |
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Power Menu** | `Win+Ctrl+Alt+P` | Lock, sleep, hibernate, sign out, restart, shut down or turn the screen off, from the keyboard |
@@ -246,6 +247,50 @@ mouse and keyboard hooks exist only while zoomed. The transform covers the whole
 so with several monitors all of them are magnified, aimed at the one under the cursor.
 It cannot run while the Windows Magnifier is on, and pen and touch input are not remapped.
 
+### Workspaces details
+
+The hotkey opens a small list of the saved workspaces, each with its window count and apps.
+`Enter` or a click restores the selected one. The first row, "Save current windows as…" (or
+just typing), asks for a name and saves every app window on screen under it; a name already
+in use is replaced. `Del` deletes a workspace after asking, `Esc` closes. `--run workspaces
+"Coding"` restores one directly, for a Stream Deck button or a desktop shortcut.
+
+Saving records every window you could `Alt+Tab` to (not tool windows, windows on other
+virtual desktops or RustToys' own): the program, the title, the monitor, the position and
+size, and whether it is maximized or minimized. A snapped window is saved as it looks.
+Restoring then:
+
+- reuses windows that are already open: same program, closest title, each window used once;
+- starts the apps that are missing and waits for their new windows without polling: a
+  WinEvent hook exists only while a restore waits, and gives up after
+  `workspaces.launch_timeout` seconds (30) with a notification naming the apps that did not
+  show up. Windows of started apps are checked once more a second later, in case the app
+  moved them while starting;
+- puts each window back where it was. If its monitor has moved or changed resolution, the
+  window keeps its place relative to the monitor; if the monitor is gone, it goes to the
+  primary one, inside the work area. A window moving to a monitor with another scale is
+  placed twice, so the app's own DPI resize does not change its size.
+
+Store and other packaged apps are saved by their AppUserModelID and started through
+`shell:AppsFolder`, as the Launcher does. Limits: programs are started without command-line
+arguments, so documents, folders and browser tabs are not reopened (apps that restore their
+own session, such as browsers, still do); windows of programs running as administrator can
+only be moved when RustToys runs as administrator too.
+
+Workspaces are kept in `%APPDATA%\RustToys\workspaces.ini`, plain text that can be edited
+by hand: one section per workspace, one line per window, front to back.
+
+```ini
+[Coding]
+window = maximized | 0,0,1280,1392 | \\.\DISPLAY1@0,0,2560,1440 | C:\Program Files\Microsoft VS Code\Code.exe | main.rs - rusttoys - Visual Studio Code
+window = normal | 1280,0,2560,1392 | \\.\DISPLAY1@0,0,2560,1440 | shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App | Windows PowerShell
+```
+
+The fields are the state (`normal`, `maximized`, `minimized`, `minimized_maximized`), the
+rectangle of the restored window in physical screen pixels, the monitor's device name and
+rectangle when saved, the app (an executable or `shell:AppsFolder\<AppUserModelID>`) and the
+title, used only to choose between several open windows of the same app.
+
 ### Mouse Highlighter details
 
 The hotkey switches highlighting on (a white blip under the cursor confirms it) and off.
@@ -337,7 +382,8 @@ its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. 
 `screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
 `find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `zoom`, `keyboard_manager`, `power_menu`,
 `hosts_editor`, `file_locksmith` and `image_resizer` (both take a path:
-`--run image_resizer "C:\photo.jpg"`).
+`--run image_resizer "C:\photo.jpg"`), and `workspaces` (with a name it restores that
+workspace: `--run workspaces "Coding"`; without, it opens the list).
 
 ## Design
 
@@ -395,6 +441,7 @@ src/
     crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
     keyboard_manager.rs file_locksmith.rs image_resizer.rs power_menu.rs awake.rs zoom.rs
+    workspaces.rs    save and restore window layouts (workspaces.ini)
 ```
 
 ### Adding a module
@@ -462,6 +509,10 @@ presets = Small 854x480; Medium 1366x768; Large 1920x1080; Phone 320x568; Half 5
 enabled = true
 hotkey = Win+Ctrl+Alt+P
 
+[workspaces]
+; seconds a restore waits for the windows of the apps it starts (5-300)
+launch_timeout = 30
+
 [awake]
 keep_display = false
 ```
@@ -496,7 +547,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] **Crop And Lock**: keep a live, cropped thumbnail of part of a window (DWM thumbnails,
       no copying of pixels).
 - [x] **Quick Accent**: hold a letter and press `Space` to pick `à á â ä…`.
-- [ ] **Workspaces**: save a set of apps with their window positions and restore it with one
+- [x] **Workspaces**: save a set of apps with their window positions and restore it with one
       hotkey.
 - [ ] **Shortcut Guide**: hold `Win` to see the Windows and RustToys shortcuts.
 - [x] **Mouse Jump**: jump across large or multiple monitors by clicking on a thumbnail of
