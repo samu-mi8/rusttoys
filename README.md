@@ -17,7 +17,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 
 | Module | Default hotkey | What it does |
 |---|---|---|
-| **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator, `> command` runner |
+| **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator and unit conversion, `> command` runner, `? web search` |
 | **Always On Top** | `Win+Ctrl+T` | Pins the active window above all others and outlines it; press again to unpin |
 | **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX, RGB, HSL, HSV, CSS); remembers the last 10 |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
@@ -50,6 +50,13 @@ the mouse wheel when it does not fit on screen.
   `Enter` brings the window to the front, restoring it if minimized.
 - Calculator: `(2+3)*4,5` → `= 22,5`; `Enter` copies. `+ - * / % ^`, parentheses, `pi`, `e`,
   `sqrt sin cos tan ln log abs round floor ceil`.
+- Unit conversion: `10 km in mi` → `= 6.21371 mi`, also with `to` (`100 f to c`, `2 GB to MB`)
+  and a decimal comma (`1,5 kg in lb`). Length (`m km cm mm µm nm mi yd ft in nmi`), mass
+  (`kg g mg µg t lb oz st`), temperature (`c f k`, with or without `°`), volume (`l ml cl dl
+  m3 cm3 gal qt pt cup floz tbsp tsp`, US measures) and data (`B KB MB GB TB PB` decimal,
+  `KiB MiB GiB TiB` binary, `bit kbit Mbit Gbit`). Results have 6 significant digits.
+- Web search: `? query` shows a row that opens the default browser on `launcher.search_url`
+  (DuckDuckGo by default; `{query}` marks where the encoded search goes).
 - Keys: `↑ ↓ PgUp PgDn`, `Enter` opens, `Ctrl+Shift+Enter` as administrator, `Esc` clears
   then hides, `Ctrl+Backspace` deletes a word, `Ctrl+V` pastes.
 
@@ -275,7 +282,7 @@ src/
   tray.rs, autostart.rs, util.rs
   modules/
     mod.rs           Module trait + list
-    launcher/        app index, open windows, matcher, calculator, UI
+    launcher/        app index, open windows, matcher, calculator, units, web search, UI
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
     crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
@@ -297,6 +304,8 @@ Comments go on lines of their own (`;` or `#` first): anything after `=` is the 
 enabled = true
 hotkey = Alt+Space
 max_rows = 8
+; {query} becomes the encoded search, for example https://www.google.com/search?q={query}
+search_url = https://duckduckgo.com/?q={query}
 
 [color_picker]
 ; hex, rgb, css, hsl or hsv
@@ -384,8 +393,7 @@ OneDrive with `CARGO_TARGET_DIR`.
       restarts, per-app exclusions.
 - [ ] Image Resizer: custom size and format conversion in the window, all frames of
       animated GIFs, JPEG quality setting.
-- [ ] Launcher: unit and currency conversion, web search shortcut, files through the
-      Windows Search index.
+- [ ] Launcher: currency conversion, files through the Windows Search index.
 - [x] Color Picker: history of picked colours, HSL and other formats.
 - [ ] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
