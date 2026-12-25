@@ -469,6 +469,14 @@ fn main() {
             }
         }
 
+        // `--env-save <file>`: the elevated helper of the Environment Variables editor,
+        // which applies a System diff. Same rules as `--hosts-save`.
+        if let [_, flag, file] = args.as_slice() {
+            if flag == modules::env_vars::HELPER_FLAG {
+                std::process::exit(modules::env_vars::save_from_temp(file));
+            }
+        }
+
         let run = match args.get(1).map(String::as_str) {
             Some("--run") => args.get(2).cloned(),
             _ => None,
