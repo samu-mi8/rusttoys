@@ -196,6 +196,9 @@ pub struct Settings {
     /// Modules whose options are open.
     expanded: Vec<bool>,
     edit: Option<Edit>,
+    /// Option row (module, option) last clicked: only this one takes wheel notches, so
+    /// scrolling the list never changes a value the cursor happens to pass over.
+    focus: Option<(usize, usize)>,
 }
 
 impl Settings {
@@ -235,6 +238,7 @@ impl Settings {
                 scroll: 0,
                 expanded: vec![false; (*host).slots.len()],
                 edit: None,
+                focus: None,
             });
             let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
             let work = mi.rcWork;
@@ -781,6 +785,9 @@ impl Settings {
         if self.edit.as_ref().is_some_and(|e| e.slot == i) {
             self.edit = None;
         }
+        if self.focus.is_some_and(|(s, _)| s == i) {
+            self.focus = None;
+        }
         self.scroll = self.scroll.min(self.max_scroll());
         if open {
             self.ensure_visible(i);
@@ -812,6 +819,10 @@ impl Settings {
             }
             self.end_edit();
         }
+        self.focus = match hit {
+            Hit::Opt(i, j, _) => Some((i, j)),
+            _ => None,
+        };
         match hit {
             Hit::Toggle(i) => {
                 let on = !self.host().slots[i].enabled;
@@ -859,19 +870,22 @@ impl Settings {
             if self.edit.is_some() {
                 self.end_edit();
             }
+            self.focus = Some((i, j));
             self.step_option(i, j, -1);
             self.refresh();
         }
     }
 
-    /// The wheel over a number or a choice changes it; anywhere else it scrolls.
+    /// The wheel over a number or a choice changes it once that row was clicked (it has
+    /// the focus); anywhere else, or before a click, it scrolls the list.
     fn wheel(&mut self, notches: i32, screen: POINT) {
         let mut pt = screen;
         unsafe {
             let _ = ScreenToClient(self.hwnd, &mut pt);
         }
         if let Hit::Opt(i, j, part) = self.hit(pt) {
-            let steps = matches!(part, Part::Minus | Part::Plus | Part::Field | Part::Choice)
+            let steps = self.focus == Some((i, j))
+                && matches!(part, Part::Minus | Part::Plus | Part::Field | Part::Choice)
                 && matches!(
                     self.specs(i).get(j).map(|s| s.kind),
                     Some(OptionKind::Int { .. } | OptionKind::Float { .. } | OptionKind::Choice(_))
@@ -1250,6 +1264,8 @@ impl Settings {
             },
             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
         );
+        // The row that takes wheel notches shows it with accent borders on its controls.
+        let focus_border = (self.focus == Some((i, j))).then_some(t.accent);
         for &(part, r) in &row.parts {
             let hovered = self.hover == Hit::Opt(i, j, part);
             match part {
@@ -1260,7 +1276,7 @@ impl Settings {
                         r,
                         self.s(4),
                         if hovered { t.chip_hover } else { t.chip },
-                        None,
+                        focus_border,
                     );
                     let glyph = if part == Part::Plus {
                         GLYPH_ADD
@@ -1282,7 +1298,7 @@ impl Settings {
                         r,
                         self.s(6),
                         if hovered { t.chip_hover } else { t.chip },
-                        None,
+                        focus_border,
                     );
                     let chevron_left = r.right - self.s(26);
                     draw_text(
@@ -1485,6 +1501,9 @@ impl Settings {
                 }
                 if self.edit.is_some() {
                     self.end_edit();
+                    self.refresh();
+                }
+                if self.focus.take().is_some() {
                     self.refresh();
                 }
                 return None;

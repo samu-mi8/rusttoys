@@ -52,13 +52,15 @@ the mouse wheel when it does not fit on screen.
 
 Modules with options have a chevron at the right end of their card: click it (or anywhere
 on the card's header) and the options open in rows under the card. Switches flip with a
-click; numbers have `-`/`+` buttons, react to the mouse wheel over them, and can be typed
-after clicking the value; choices cycle with a click (right click goes back, the wheel
-works too); colours show a swatch and a `#RRGGBB` field; text options are a single-line
+click; numbers have `-`/`+` buttons and can be typed after clicking the value; choices
+cycle with a click (right click goes back). Once a number or choice row was clicked (its
+controls get an accent border) the mouse wheel over it changes the value; otherwise the
+wheel just scrolls the list, so passing over a control never changes it. Colours show a swatch and a `#RRGGBB` field; text options are a single-line
 field. In a field, `Enter` (or `Tab`, or clicking elsewhere) saves, `Esc` cancels; numbers
 are kept within their range and an invalid value is explained under the label. Every
 change is written to `config.ini` at once and applied to the module straight away (it is
-restarted with the new value if it is on). Options with no editor of their own, such as
+restarted with the new value if it is on; Color Picker and Clipboard History apply it in
+place and keep their history). Options with no editor of their own, such as
 the Text Snippets abbreviations, stay in `config.ini`: **Open config.ini** in the footer
 opens it.
 
