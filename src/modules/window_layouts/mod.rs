@@ -421,10 +421,8 @@ unsafe extern "system" fn on_win_event(
                 }
             }
         }
-        EVENT_OBJECT_LOCATIONCHANGE => {
-            if state.drag.as_ref().is_some_and(|d| d.window == hwnd) {
-                update_drag(state);
-            }
+        EVENT_OBJECT_LOCATIONCHANGE if state.drag.as_ref().is_some_and(|d| d.window == hwnd) => {
+            update_drag(state);
         }
         _ => {}
     }

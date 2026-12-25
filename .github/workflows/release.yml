@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # Static C runtime: the released exe must run without vcruntime140.dll.
+  RUSTFLAGS: -C target-feature=+crt-static
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      # MSVC target, the runner default; see ci.yml for the reasoning.
+      - name: Install Rust (stable, MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check tag matches Cargo.toml version
+        id: version
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object name -eq 'rusttoys').version
+          if ($tag -ne "v$version") {
+            Write-Error "Tag $tag does not match Cargo.toml version $version (expected v$version)."
+            exit 1
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: cargo test
+
+      - name: Build release
+        run: cargo build --release
+
+      - name: Package
+        id: package
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $dist = 'dist'
+          $stage = "$dist/rusttoys-$version-x64"
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item target/release/rusttoys.exe $dist/
+          Copy-Item target/release/rusttoys.exe, README.md $stage/
+          if (Test-Path LICENSE) { Copy-Item LICENSE $stage/ }
+          $zip = "$dist/rusttoys-$version-x64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zip
+          $exeHash = (Get-FileHash $dist/rusttoys.exe -Algorithm SHA256).Hash
+          $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          "$exeHash  rusttoys.exe`n$zipHash  rusttoys-$version-x64.zip" |
+            Set-Content -NoNewline -Encoding ascii $dist/SHA256SUMS.txt
+          $body = @(
+            "RustToys $version for Windows x64.",
+            '',
+            '`rusttoys.exe` is the whole app: download it and run it, no installer needed.',
+            "The zip contains the same exe plus the README.",
+            '',
+            '| File | SHA256 |',
+            '|---|---|',
+            "| ``rusttoys.exe`` | ``$exeHash`` |",
+            "| ``rusttoys-$version-x64.zip`` | ``$zipHash`` |"
+          ) -join "`n"
+          Set-Content -Encoding utf8 $dist/body.md $body
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: RustToys ${{ steps.version.outputs.version }}
+          body_path: dist/body.md
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/rusttoys.exe
+            dist/rusttoys-${{ steps.version.outputs.version }}-x64.zip
+            dist/SHA256SUMS.txt
