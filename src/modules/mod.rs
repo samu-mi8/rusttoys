@@ -126,3 +126,46 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(awake::Awake),
     ]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hotkey;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_WIN, VK_LEFT, VK_RIGHT,
+    };
+
+    /// No two default hotkeys collide, counting the ones modules register themselves
+    /// (Crop And Lock's reparent hotkey, the Window Layouts zone keys; Peek's
+    /// `Ctrl+Space` is its `default_hotkey`).
+    #[test]
+    fn default_hotkeys_are_unique() {
+        let mut all: Vec<(String, hotkey::Hotkey)> = all()
+            .iter()
+            .filter_map(|m| m.default_hotkey().map(|h| (m.id().to_string(), h)))
+            .chain([(
+                "crop_and_lock.reparent_hotkey".to_string(),
+                crop_and_lock::DEFAULT_REPARENT_HOTKEY,
+            )])
+            .map(|(who, h)| {
+                let parsed = hotkey::parse(h).unwrap_or_else(|| panic!("{who}: bad hotkey {h}"));
+                (who, parsed)
+            })
+            .collect();
+        let zone_mods = MOD_WIN | MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+        for (side, vk) in [("left", VK_LEFT), ("right", VK_RIGHT)] {
+            all.push((
+                format!("window_layouts move {side}"),
+                hotkey::Hotkey {
+                    mods: zone_mods,
+                    vk: vk.0 as u32,
+                },
+            ));
+        }
+        for (i, (a, ha)) in all.iter().enumerate() {
+            for (b, hb) in &all[i + 1..] {
+                assert_ne!(ha, hb, "{a} and {b} share a default hotkey");
+            }
+        }
+    }
+}
