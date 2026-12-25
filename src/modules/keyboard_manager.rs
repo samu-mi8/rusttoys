@@ -108,7 +108,7 @@ impl Module for KeyboardManager {
         "Keyboard Manager"
     }
     fn description(&self) -> &'static str {
-        "Remaps keys and shortcuts (CapsLock -> Esc, Ctrl+Q -> Alt+F4), also per app or to a text: rules in config.ini"
+        "Remaps keys and shortcuts (CapsLock -> Esc, Ctrl+Q -> Alt+F4), also per app or to a text"
     }
     fn glyph(&self) -> char {
         '\u{E765}' // Keyboard
@@ -118,11 +118,8 @@ impl Module for KeyboardManager {
     }
     fn options(&self) -> &'static [crate::modules::OptionSpec] {
         use crate::modules::OptionSpec as O;
-        const OPTIONS: &[O] = &[O::text(
-            "remap",
-            "Rules",
-            "CapsLock -> Esc; Ctrl+Q -> Alt+F4 (separated by ;)",
-        )];
+        // The help line shows how many rules there are (`summary`) instead.
+        const OPTIONS: &[O] = &[O::button("remap", "Rules", "", "Edit rules…")];
         OPTIONS
     }
     fn enable(&mut self, cfg: &Config) {
@@ -131,7 +128,7 @@ impl Module for KeyboardManager {
             crate::notify(
                 "Keyboard Manager",
                 &format!(
-                    "Ignored rules: {}. Check [keyboard_manager] in config.ini.",
+                    "Ignored rules: {}. Fix them in Settings > Keyboard Manager > Edit rules…",
                     errors.join(", ")
                 ),
             );
@@ -145,9 +142,9 @@ impl Module for KeyboardManager {
     }
     fn activate(&mut self) {
         let text = if self.hook.is_some() {
-            "Remapping is on. Rules are in config.ini under [keyboard_manager]."
+            "Remapping is on. Edit the rules in Settings > Keyboard Manager > Edit rules…"
         } else {
-            "No rules yet: add them to config.ini, e.g. remap = CapsLock -> Esc, then reload settings."
+            "No rules yet: add them in Settings > Keyboard Manager > Edit rules…"
         };
         crate::notify("Keyboard Manager", text);
     }
@@ -351,11 +348,15 @@ fn parse_rule(item: &str) -> Result<Rule, String> {
 }
 
 /// `"A -> B; [app.exe] C -> D"`. Returns the valid rules (per-app ones first, otherwise in
-/// the written order) and, for the invalid ones, their text with the reason.
+/// the written order) and, for the invalid ones, their text with the reason. Rules
+/// switched off in the editor (`# A -> B`) are skipped.
 fn parse_rules(s: &str) -> (Vec<Rule>, Vec<String>) {
     let mut rules = Vec::new();
     let mut errors = Vec::new();
     for item in split_rules(s) {
+        if item.starts_with('#') {
+            continue;
+        }
         match parse_rule(item) {
             Ok(r) => rules.push(r),
             Err(why) => errors.push(format!("\"{item}\" ({why})")),
@@ -363,6 +364,205 @@ fn parse_rules(s: &str) -> (Vec<Rule>, Vec<String>) {
     }
     rules.sort_by_key(|r| r.scope.rank()); // stable: keeps the written order otherwise
     (rules, errors)
+}
+
+// ---------------------------------------------------------------------------
+// Editor model: the rule list of the Settings window's editor
+
+/// One rule as the editor shows it: its parts as typed, and whether it is on. A rule
+/// switched off is kept in `remap` with a `#` in front (`# CapsLock -> Esc`), which
+/// [`parse_rules`] skips.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RuleRow {
+    pub enabled: bool,
+    /// `code.exe, devenv` or `!game.exe`; empty for every app.
+    pub apps: String,
+    pub from: String,
+    pub to: String,
+}
+
+impl RuleRow {
+    /// A row the user added and left empty: dropped on save.
+    pub fn is_blank(&self) -> bool {
+        self.apps.trim().is_empty() && self.from.trim().is_empty() && self.to.trim().is_empty()
+    }
+
+    /// The rule as written in `remap`, without the `#` of a rule switched off.
+    fn rule_text(&self) -> String {
+        let (apps, from, to) = (self.apps.trim(), self.from.trim(), self.to.trim());
+        if apps.is_empty() {
+            format!("{from} -> {to}")
+        } else {
+            format!("[{apps}] {from} -> {to}")
+        }
+    }
+
+    /// Checks the rule with the parser the module uses; the reason when it would be
+    /// ignored (or would not come back as the same row).
+    pub fn check(&self) -> Result<(), String> {
+        let from = self.from.trim();
+        if from.is_empty() {
+            return Err("press Record or type a key or shortcut".into());
+        }
+        if self.to.trim().is_empty() {
+            return Err("say what it becomes: a key, a shortcut, None or \"text\"".into());
+        }
+        if self.apps.contains(['[', ']', ';', '"']) {
+            return Err("app names cannot contain [ ] ; or \"".into());
+        }
+        if from.starts_with(['#', '[']) {
+            return Err("a key cannot start with # or [".into());
+        }
+        let text = self.rule_text();
+        if split_rules(&text).len() != 1 {
+            return Err("a ; outside quotes would split the rule".into());
+        }
+        parse_rule(&text).map(|_| ())
+    }
+}
+
+/// The rows of a `remap` value, in the written order, invalid rules included (so they
+/// can be fixed).
+pub fn rows_from_remap(s: &str) -> Vec<RuleRow> {
+    split_rules(s)
+        .into_iter()
+        .map(|item| {
+            let (enabled, item) = match item.strip_prefix('#') {
+                Some(rest) => (false, rest.trim_start()),
+                None => (true, item),
+            };
+            let (apps, rest) = match item.strip_prefix('[').and_then(|r| r.split_once(']')) {
+                Some((apps, rest)) => (apps.trim(), rest.trim()),
+                None => ("", item),
+            };
+            let (from, to) = rest
+                .split_once("->")
+                .map_or((rest, ""), |(f, t)| (f.trim(), t.trim()));
+            RuleRow {
+                enabled,
+                apps: apps.to_string(),
+                from: from.to_string(),
+                to: to.to_string(),
+            }
+        })
+        .collect()
+}
+
+/// The `remap` value for the rows, in their order; blank rows are left out.
+pub fn remap_from_rows(rows: &[RuleRow]) -> String {
+    rows.iter()
+        .filter(|r| !r.is_blank())
+        .map(|r| match r.enabled {
+            true => r.rule_text(),
+            false => format!("# {}", r.rule_text()),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// For each row, the index of an earlier rule that takes the same key in the same apps,
+/// so that this one never applies. Only valid rules that are on count.
+pub fn shadowed_by(rows: &[RuleRow]) -> Vec<Option<usize>> {
+    let parsed: Vec<Option<Rule>> = rows
+        .iter()
+        .map(|r| {
+            (r.enabled && r.check().is_ok())
+                .then(|| parse_rule(&r.rule_text()).ok())
+                .flatten()
+        })
+        .collect();
+    parsed
+        .iter()
+        .enumerate()
+        .map(|(i, rule)| {
+            let rule = rule.as_ref()?;
+            parsed[..i].iter().position(|o| {
+                o.as_ref()
+                    .is_some_and(|o| o.scope == rule.scope && o.from == rule.from)
+            })
+        })
+        .collect()
+}
+
+/// "3 rules, 1 off" for the Settings row.
+pub fn summary(remap: &str) -> String {
+    let rows = rows_from_remap(remap);
+    let off = rows.iter().filter(|r| !r.enabled).count();
+    match (rows.len(), off) {
+        (0, _) => "No rules yet".into(),
+        (1, 0) => "1 rule".into(),
+        (n, 0) => format!("{n} rules"),
+        (n, off) => format!("{n} rules, {off} off"),
+    }
+}
+
+/// The name [`key_vk`] reads back for a virtual key, `None` for keys it does not know.
+pub fn key_name(vk: u16) -> Option<String> {
+    let name = match vk {
+        0x30..=0x39 | 0x41..=0x5A => return Some((vk as u8 as char).to_string()),
+        0x70..=0x87 => return Some(format!("F{}", vk - 0x70 + 1)),
+        0x60..=0x69 => return Some(format!("Num{}", vk - 0x60)),
+        0x11 => "Ctrl",
+        0xA2 => "LCtrl",
+        0xA3 => "RCtrl",
+        0x12 => "Alt",
+        0xA4 => "LAlt",
+        0xA5 => "RAlt",
+        0x10 => "Shift",
+        0xA0 => "LShift",
+        0xA1 => "RShift",
+        0x5B => "Win",
+        0x5C => "RWin",
+        0x1B => "Esc",
+        0x09 => "Tab",
+        0x0D => "Enter",
+        0x20 => "Space",
+        0x08 => "Backspace",
+        0x2E => "Delete",
+        0x2D => "Insert",
+        0x24 => "Home",
+        0x23 => "End",
+        0x21 => "PgUp",
+        0x22 => "PgDn",
+        0x25 => "Left",
+        0x26 => "Up",
+        0x27 => "Right",
+        0x28 => "Down",
+        0x14 => "CapsLock",
+        0x90 => "NumLock",
+        0x91 => "ScrollLock",
+        0x13 => "Pause",
+        0x2C => "PrintScreen",
+        0x5D => "Apps",
+        0xAD => "VolumeMute",
+        0xAE => "VolumeDown",
+        0xAF => "VolumeUp",
+        0xB0 => "MediaNext",
+        0xB1 => "MediaPrev",
+        0xB2 => "MediaStop",
+        0xB3 => "PlayPause",
+        0xA6 => "BrowserBack",
+        0xA7 => "BrowserForward",
+        0xC0 => "Backquote",
+        0xBD => "Minus",
+        0xBB => "Equals",
+        0xBC => "Comma",
+        0xBE => "Period",
+        _ => return None,
+    };
+    Some(name.into())
+}
+
+/// `Ctrl+Shift+K` for a key pressed with modifiers, as the rules spell it.
+pub fn combo_name(ctrl: bool, alt: bool, shift: bool, win: bool, vk: u16) -> Option<String> {
+    let mut out = String::new();
+    for (on, name) in [(ctrl, "Ctrl+"), (alt, "Alt+"), (shift, "Shift+"), (win, "Win+")] {
+        if on {
+            out.push_str(name);
+        }
+    }
+    out.push_str(&key_name(vk)?);
+    Some(out)
 }
 
 /// Whether `rule.from` names the key `vk` (a generic modifier covers both sides).
@@ -702,6 +902,136 @@ mod tests {
                 (0xA2, 0, false),
                 (0xA4, 0, false),
             ]
+        );
+    }
+
+    #[test]
+    fn rules_switched_off_are_skipped() {
+        let (rules, errors) = parse_rules("# CapsLock -> Esc; #Foo -> ; Ctrl+Q -> Alt+F4; #");
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].from.vk, b'Q' as u16);
+    }
+
+    #[test]
+    fn editor_rows_round_trip() {
+        let remap = r#"CapsLock -> Esc; # [code.exe, devenv] Ctrl+Q -> Alt+F4; [!game.exe] Win -> None; F13 -> "a; b -> c\n""#;
+        let rows = rows_from_remap(remap);
+        assert_eq!(
+            rows,
+            vec![
+                RuleRow {
+                    enabled: true,
+                    apps: "".into(),
+                    from: "CapsLock".into(),
+                    to: "Esc".into()
+                },
+                RuleRow {
+                    enabled: false,
+                    apps: "code.exe, devenv".into(),
+                    from: "Ctrl+Q".into(),
+                    to: "Alt+F4".into()
+                },
+                RuleRow {
+                    enabled: true,
+                    apps: "!game.exe".into(),
+                    from: "Win".into(),
+                    to: "None".into()
+                },
+                RuleRow {
+                    enabled: true,
+                    apps: "".into(),
+                    from: "F13".into(),
+                    to: r#""a; b -> c\n""#.into()
+                },
+            ]
+        );
+        assert!(rows.iter().all(|r| r.check().is_ok()));
+        assert_eq!(remap_from_rows(&rows), remap);
+        assert_eq!(rows_from_remap(&remap_from_rows(&rows)), rows);
+        // The module reads the same rules as before, minus the one switched off.
+        let (rules, errors) = parse_rules(&remap_from_rows(&rows));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(rules.len(), 3);
+    }
+
+    #[test]
+    fn editor_keeps_invalid_rules_to_fix_them() {
+        let rows = rows_from_remap("CapsLock; [code.exe Ctrl+Q -> Esc; Foo -> A");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].from, "CapsLock");
+        assert_eq!(rows[1].apps, "");
+        assert_eq!(rows[1].from, "[code.exe Ctrl+Q");
+        assert!(rows.iter().all(|r| r.check().is_err()));
+        assert_eq!(remap_from_rows(&rows[1..]), "[code.exe Ctrl+Q -> Esc; Foo -> A");
+    }
+
+    #[test]
+    fn editor_rows_are_checked_by_the_parser() {
+        let row = |apps: &str, from: &str, to: &str| RuleRow {
+            enabled: true,
+            apps: apps.into(),
+            from: from.into(),
+            to: to.into(),
+        };
+        assert_eq!(
+            row("", "Foo", "A").check(),
+            Err("unknown key or shortcut \"Foo\"".into())
+        );
+        assert!(row("", "", "A").check().is_err());
+        assert!(row("", "A", "").check().is_err());
+        assert!(row("a.exe]", "A", "B").check().is_err());
+        assert!(row("", "#A", "B").check().is_err());
+        assert!(row("", "A", "B; C -> D").check().is_err());
+        assert!(row("", "A", r#""x; y""#).check().is_ok());
+        assert!(row("!a.exe, b", "Ctrl+Alt+K", "None").check().is_ok());
+        assert!(row(" ", " ", " ").is_blank());
+        let blank = RuleRow::default();
+        assert_eq!(remap_from_rows(&[blank, row("", "A", "B")]), "A -> B");
+        assert_eq!(summary(""), "No rules yet");
+        assert_eq!(summary("A -> B"), "1 rule");
+        assert_eq!(summary("A -> B; # C -> D"), "2 rules, 1 off");
+    }
+
+    #[test]
+    fn finds_rules_hidden_by_an_earlier_one() {
+        let rows = rows_from_remap(
+            "CapsLock -> Esc; capslock -> F1; [code.exe] CapsLock -> F2; [Code] CapsLock -> F3; \
+             # CapsLock -> F4; Foo -> A; Ctrl+CapsLock -> F5",
+        );
+        assert_eq!(
+            shadowed_by(&rows),
+            vec![None, Some(0), None, Some(2), None, None, None]
+        );
+    }
+
+    #[test]
+    fn recorded_keys_read_back() {
+        for vk in 0..=255u16 {
+            if let Some(name) = key_name(vk) {
+                assert_eq!(key_vk(&name), Some(vk), "{name}");
+            }
+        }
+        assert_eq!(
+            combo_name(true, false, true, false, b'K' as u16).as_deref(),
+            Some("Ctrl+Shift+K")
+        );
+        assert_eq!(
+            combo_name(false, false, false, false, 0x14).as_deref(),
+            Some("CapsLock")
+        );
+        assert_eq!(
+            combo_name(true, true, true, true, 0x73).as_deref(),
+            Some("Ctrl+Alt+Shift+Win+F4")
+        );
+        assert_eq!(combo_name(false, false, false, false, 0xFF), None);
+        let c = combo_name(true, true, false, false, 0x2E).unwrap();
+        assert_eq!(
+            parse_combo(&c),
+            Some(Combo {
+                mods: CTRL | ALT,
+                vk: 0x2E
+            })
         );
     }
 

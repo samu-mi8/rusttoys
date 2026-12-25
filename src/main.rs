@@ -19,6 +19,7 @@ mod keys;
 mod modules;
 mod options;
 mod settings;
+mod settings_editors;
 mod theme;
 mod tray;
 mod ui;
@@ -312,6 +313,20 @@ impl Host {
             self.slots[i].module.reconfigure(&self.cfg);
         }
         self.refresh_settings();
+    }
+
+    /// Stops module `i` for a moment (`paused`) and starts it again, if it is on: an
+    /// editor recording a key does it so the module's own keyboard hook does not change
+    /// the keys it records.
+    pub fn pause_module(&mut self, i: usize, paused: bool) {
+        if !self.slots[i].enabled {
+            return;
+        }
+        if paused {
+            self.slots[i].module.disable();
+        } else {
+            self.slots[i].module.enable(&self.cfg);
+        }
     }
 
     /// `general.theme`, from the Settings window.

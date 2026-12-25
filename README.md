@@ -64,6 +64,15 @@ place and keep their history). Options with no editor of their own, such as
 the Text Snippets abbreviations, stay in `config.ini`: **Open config.ini** in the footer
 opens it.
 
+The Keyboard Manager rules have an editor window of their own, opened by **Edit rules…**
+in the module's options (its row says how many rules there are). The editor shows one row
+per rule, checks each row as you type with the same parser the module uses (the reason
+appears under the row in red; warnings, such as a rule that never applies, in the accent
+colour), and writes nothing until **Save** (`Ctrl+S`); **Cancel** drops the changes, and
+closing the window (or the Settings window) with unsaved changes asks first. `Tab` moves
+between fields. Saving is refused while a row has an error, and applies the rules to the
+module at once.
+
 Every RustToys window (Settings, Launcher, popups, overlays) follows the Windows light or
 dark app mode and uses the system accent colour, and switches as soon as either changes in
 the Windows settings. The **Theme** button in the Settings header cycles
@@ -233,8 +242,9 @@ front. It closes by itself when the original window closes.
 
 ### Keyboard Manager details
 
-Rules are separated by `;`. Edit them in the module's options in the Settings window
-(applied at once) or in `config.ini` (applied after "Reload settings"):
+Rules are separated by `;`. Edit them with **Edit rules…** in the module's options in the
+Settings window (applied when you save) or in `config.ini` (applied after "Reload
+settings"):
 
 ```ini
 [keyboard_manager]
@@ -259,6 +269,21 @@ remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; RAlt -> RCtrl; ScrollLock -> None; F1
   out. For the same key, rules for named apps win over `[!...]` rules, which win over rules
   without a list; otherwise the first written wins. Store apps (UWP) run inside
   `applicationframehost.exe`, which is the name they match.
+
+**The rules editor** lists one rule per row: a checkbox (on/off), **From**, **To** and
+**Apps** (`code.exe, devenv`, or `!game.exe` for everywhere else; empty for every app),
+with up/down buttons to reorder (order matters among rules for the same apps) and a
+delete button. The record button next to From and To captures a key or a shortcut by
+pressing it: while it waits, the RustToys hotkeys and the Keyboard Manager's own hook are
+off, so the key arrives as you press it (`CapsLock` is recorded as `CapsLock` even if a
+rule maps it). A modifier pressed and released alone is recorded by itself: the left one
+as the generic name (`Ctrl`, both sides), the right one as its own (`RCtrl`). Any click
+or switching window cancels recording; keys Windows keeps for itself (`Win+L`) cannot be
+recorded and are typed instead. A text target is typed in To with its quotes
+(`"Best regards,\nSamuele"`). A rule switched off stays in the list, written with a `#`
+in front (`remap = CapsLock -> Esc; # Ctrl+Q -> Alt+F4`), which the module skips; files
+written by older versions read the same. Rows that repeat an earlier rule's key for the
+same apps get a warning, since the first one wins.
 
 Rules that cannot be read are reported in a notification with the reason
 (`"Foo -> A" (unknown key or shortcut "Foo")`) and skipped. The keyboard hook runs on a
@@ -789,6 +814,7 @@ only in the process totals.
 src/
   main.rs            host: tray, hotkeys, module registry, --run
   settings.rs        Settings window, with the module options editor
+  settings_editors.rs editor windows for lists (Keyboard Manager rules)
   options.rs         option specs: validation, clamping, stepping, formatting
   about.rs           About window: version, process figures, per-module measurements
   crash.rs           crash log: panic hook and unhandled-exception filter
@@ -831,7 +857,7 @@ does while File Explorer is in front.
 Options: write their defaults in `default_options` (`cfg.set_default("my_module.size", 8)`)
 and read them in `enable`, as before. To make them editable in the Settings window, also
 list them in `options()` (`src/options.rs`: `Bool`, `Int`, `Float`, `Choice`, `Color`,
-`Text`):
+`Text`, and `Button`, which opens an editor window from `src/settings_editors.rs`):
 
 ```rust
 fn options(&self) -> &'static [crate::modules::OptionSpec] {
@@ -925,7 +951,7 @@ delay_ms = 250
 language = it
 
 [keyboard_manager]
-; [apps] From -> To; To is a key, a shortcut, None or a "quoted text"
+; [apps] From -> To; To is a key, a shortcut, None or a "quoted text"; # = switched off
 remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; [code.exe] F13 -> "TODO: "
 
 [zoom]
@@ -1035,7 +1061,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
 - [x] Keyboard Manager: rules that apply only in some apps, remapping a key to a text.
-- [ ] Keyboard Manager: an editor for the rules in the Settings window.
+- [x] Keyboard Manager: an editor for the rules in the Settings window.
 - [x] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
 - [x] Text Snippets: per-app snippets.

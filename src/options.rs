@@ -33,6 +33,10 @@ pub enum OptionKind {
     Color,
     /// A single line of text.
     Text,
+    /// A button (its label) that opens an editor window for a value too rich for a row,
+    /// such as the Keyboard Manager rules (`settings_editors.rs`). The key names the
+    /// editor; it need not be a config key.
+    Button(&'static str),
 }
 
 /// One option of a module, as the Settings window shows it.
@@ -97,6 +101,15 @@ impl OptionSpec {
 
     pub const fn text(key: &'static str, label: &'static str, help: &'static str) -> Self {
         Self::new(key, label, help, OptionKind::Text)
+    }
+
+    pub const fn button(
+        key: &'static str,
+        label: &'static str,
+        help: &'static str,
+        button: &'static str,
+    ) -> Self {
+        Self::new(key, label, help, OptionKind::Button(button))
     }
 }
 
@@ -178,6 +191,8 @@ impl OptionKind {
             OptionKind::Color => parse_color(text).map(format_color).ok_or("Use #RRGGBB"),
             OptionKind::Text if input.contains(['\r', '\n']) => Err("One line only"),
             OptionKind::Text => Ok(text.to_string()),
+            // Its editor validates and stores the value itself.
+            OptionKind::Button(_) => Ok(input.to_string()),
         }
     }
 
@@ -234,7 +249,7 @@ impl OptionKind {
                 .find(|(v, _)| v.eq_ignore_ascii_case(value.trim()))
                 .map_or_else(|| value.trim().to_string(), |(_, l)| l.to_string()),
             OptionKind::Color => parse_color(value).map_or_else(|| value.trim().to_string(), format_color),
-            OptionKind::Text => value.to_string(),
+            OptionKind::Text | OptionKind::Button(_) => value.to_string(),
         }
     }
 
@@ -377,6 +392,11 @@ mod tests {
                 let full = format!("{}.{}", m.id(), spec.key);
                 assert!(keys.insert(spec.key), "{full} declared twice");
                 assert!(!spec.label.is_empty(), "{full} has no label");
+                if let OptionKind::Button(label) = spec.kind {
+                    // An editor's button: no value of its own to check.
+                    assert!(!label.is_empty(), "{full}");
+                    continue;
+                }
                 match spec.kind {
                     OptionKind::Int { min, max, step } => assert!(min <= max && step > 0, "{full}"),
                     OptionKind::Float { min, max, step } => assert!(min <= max && step > 0.0, "{full}"),

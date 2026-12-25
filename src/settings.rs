@@ -23,16 +23,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, GetClientRect, GetCursorPos,
-    GetWindowLongPtrW, IsIconic, LoadCursorW, PostMessageW, RegisterClassExW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, GWLP_USERDATA, HICON,
-    HWND_TOP, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IDC_IBEAM, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE,
-    SW_SHOW, WHEEL_DELTA, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND,
-    WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETICON, WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX,
-    WS_OVERLAPPED, WS_SYSMENU,
+    GetWindowLongPtrW, IsIconic, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW, SendMessageW,
+    SetCursor, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW,
+    GWLP_USERDATA, HICON, HWND_TOP, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, IDC_IBEAM, SWP_NOACTIVATE,
+    SWP_NOZORDER, SW_RESTORE, SW_SHOW, WHEEL_DELTA, WINDOW_EX_STYLE, WM_ACTIVATE, WM_CHAR, WM_CLOSE,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_NCDESTROY, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSEXW,
+    WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 use crate::options::{parse_bool, parse_color, OptionKind, OptionSpec};
+use crate::settings_editors::{self, Editor, WM_APP_EDITOR_CLOSED};
 use crate::ui::{apply_window_theme, draw_text, fill, font, round_rect, text_width, theme};
 use crate::util::{app_icon, clipboard_text, private_memory_mb, scale, set_clipboard_text, wide};
 use crate::{autostart, config, hotkey, Host, HotkeyStatus, WM_APP_SETTINGS_CLOSED};
@@ -79,6 +80,8 @@ enum Part {
     Field,
     Choice,
     Swatch,
+    /// Opens an editor window (`settings_editors.rs`).
+    Button,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -199,6 +202,8 @@ pub struct Settings {
     /// Option row (module, option) last clicked: only this one takes wheel notches, so
     /// scrolling the list never changes a value the cursor happens to pass over.
     focus: Option<(usize, usize)>,
+    /// The editor window opened by an option's button, if any (it closes with this one).
+    editor: Option<Box<Editor>>,
 }
 
 impl Settings {
@@ -239,6 +244,7 @@ impl Settings {
                 expanded: vec![false; (*host).slots.len()],
                 edit: None,
                 focus: None,
+                editor: None,
             });
             let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
             let work = mi.rcWork;
@@ -451,6 +457,10 @@ impl Settings {
             OptionKind::Text => {
                 let tw = self.s(TEXT_W);
                 vec![(Part::Field, rect(right - tw, tw, field_h))]
+            }
+            OptionKind::Button(label) => {
+                let w = text_width(dc, self.fonts.body, label) + self.s(32);
+                vec![(Part::Button, rect(right - w, w, self.s(CHIP_H)))]
             }
         }
     }
@@ -840,6 +850,7 @@ impl Settings {
                 Part::Toggle | Part::Plus | Part::Choice => self.step_option(i, j, 1),
                 Part::Minus => self.step_option(i, j, -1),
                 Part::Field | Part::Swatch => self.start_edit(i, j),
+                Part::Button => self.open_editor(i, j),
             },
             Hit::Autostart => autostart::set_enabled(!autostart::is_enabled()),
             Hit::Theme => {
@@ -862,6 +873,22 @@ impl Settings {
             Hit::None => {}
         }
         self.refresh();
+    }
+
+    /// The editor behind an option's button. One editor at a time: another one with
+    /// unsaved changes comes to the front instead of being replaced.
+    fn open_editor(&mut self, i: usize, j: usize) {
+        let Some(spec) = self.specs(i).get(j).copied() else {
+            return;
+        };
+        if let Some(e) = &self.editor {
+            if e.is_for(i, spec.key) || e.is_dirty() {
+                e.bring_to_front();
+                return;
+            }
+        }
+        self.editor = None;
+        self.editor = Editor::open(self.host, self.hwnd, i, spec.key);
     }
 
     /// A right click on a choice goes back one.
@@ -1248,14 +1275,21 @@ impl Settings {
             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
         );
         let (help, help_color) = match edit.and_then(|e| e.error) {
-            Some(error) => (error, t.danger),
-            None => (spec.help, t.subtle),
+            Some(error) => (error.to_string(), t.danger),
+            // An editor's row says how many rules or snippets there are.
+            None => match spec.kind {
+                OptionKind::Button(_) => (
+                    settings_editors::summary(self.host(), i, spec.key).unwrap_or_else(|| spec.help.into()),
+                    t.subtle,
+                ),
+                _ => (spec.help.to_string(), t.subtle),
+            },
         };
         draw_text(
             dc,
             self.fonts.small,
             help_color,
-            help,
+            &help,
             RECT {
                 left,
                 top: row.row.top + self.s(27),
@@ -1342,6 +1376,20 @@ impl Settings {
                 Part::Field => {
                     let numeric = matches!(spec.kind, OptionKind::Int { .. } | OptionKind::Float { .. });
                     self.field(dc, r, &spec.kind.display(&value), edit, hovered, numeric);
+                }
+                Part::Button => {
+                    let label = match spec.kind {
+                        OptionKind::Button(label) => label,
+                        _ => "",
+                    };
+                    round_rect(
+                        dc,
+                        r,
+                        self.s(6),
+                        if hovered { t.chip_hover } else { t.chip },
+                        None,
+                    );
+                    draw_text(dc, self.fonts.body, t.text, label, r, DT_CENTER | DT_VCENTER);
                 }
             }
         }
@@ -1525,7 +1573,21 @@ impl Settings {
                 );
                 self.refresh();
             },
+            WM_APP_EDITOR_CLOSED => {
+                // Only if it is still the current editor (a replaced one is gone already).
+                if self.editor.as_ref().is_some_and(|e| e.hwnd().0 as usize == wp.0) {
+                    self.editor = None;
+                }
+            }
             WM_CLOSE => unsafe {
+                // An editor with unsaved changes asks first; "Cancel" there keeps both open.
+                if let Some(e) = self.editor.as_ref().filter(|e| e.is_dirty()) {
+                    let editor = e.hwnd();
+                    SendMessageW(editor, WM_CLOSE, None, None);
+                    if IsWindow(Some(editor)).as_bool() {
+                        return Some(LRESULT(0));
+                    }
+                }
                 let _ = DestroyWindow(self.hwnd);
             },
             _ => return None,
