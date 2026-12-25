@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+# Template: replace {{VERSION}} and {{LICENSE}} before submitting (see README.md in this folder).
+
+PackageIdentifier: samu-mi8.RustToys
+PackageVersion: '{{VERSION}}'
+PackageLocale: en-US
+Publisher: samu-mi8
+PublisherUrl: https://github.com/samu-mi8
+PublisherSupportUrl: https://github.com/samu-mi8/rusttoys/issues
+PackageName: RustToys
+PackageUrl: https://github.com/samu-mi8/rusttoys
+# SPDX identifier of the license chosen for the repository, e.g. MIT.
+License: '{{LICENSE}}'
+LicenseUrl: https://github.com/samu-mi8/rusttoys/blob/main/LICENSE
+ShortDescription: A lightweight PowerToys-style suite for Windows in one native process, zero idle CPU.
+Description: |-
+  RustToys is a suite of Windows utilities in the spirit of PowerToys (launcher, window
+  walker, window layouts, color picker, screen ruler, keyboard manager, clipboard history
+  and more), written in Rust as a single native executable with no .NET, no WebView and
+  no background CPU use while idle.
+Moniker: rusttoys
+Tags:
+  - powertoys
+  - productivity
+  - launcher
+  - utilities
+  - windows
+ReleaseNotesUrl: https://github.com/samu-mi8/rusttoys/releases/tag/v{{VERSION}}
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

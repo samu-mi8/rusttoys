@@ -795,9 +795,21 @@ keep_display = false
 If PowerToys is running it holds `Alt+Space`, `Win+Shift+C` and `Win+Shift+T`; either
 close it or pick other combinations in the Settings window.
 
+## Download
+
+Prebuilt `rusttoys.exe` (Windows x64) is on the
+[GitHub Releases](https://github.com/samu-mi8/rusttoys/releases) page, with its SHA256 in the
+release notes. It is a single portable file: no installer, put it anywhere and run it.
+
 ## Building
 
-Builds with the GNU toolchain (no Visual Studio needed):
+CI (GitHub Actions, `.github/workflows/ci.yml`) runs `cargo fmt --check`, `cargo clippy
+--release -- -D warnings`, `cargo test` and a release build on every push and pull request to
+`main`, using the MSVC toolchain of the Windows runner. Pushing a tag `vX.Y.Z` that matches the
+`Cargo.toml` version runs `.github/workflows/release.yml`, which publishes the exe and a zip to
+GitHub Releases. A winget manifest template is in `packaging/winget/`.
+
+Locally it builds with the GNU toolchain (no Visual Studio needed):
 
 ```powershell
 rustup default stable-x86_64-pc-windows-gnu
@@ -871,6 +883,8 @@ OneDrive with `CARGO_TARGET_DIR`.
       text fields under each module's card).
 - [x] Light theme following Windows, and accent colour from the system.
 - [ ] UI strings in one table, so translations can be added.
-- [ ] Release builds on GitHub Releases from CI, and a winget manifest.
+- [x] Release builds on GitHub Releases from CI, and a winget manifest template
+      (`packaging/winget/`).
+- [ ] Publish the package to winget-pkgs (needs a license first).
 - [x] Optional crash log, and an About window with the process figures and what each module
       keeps when switched on (exact per-module memory is not measurable in one shared heap).
