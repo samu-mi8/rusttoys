@@ -3,10 +3,10 @@
 A PowerToys-style suite of Windows utilities, written in Rust to stay out of the way:
 **one native process, no .NET, no WebView, no GPU, zero CPU while idle.**
 
-| | RustToys 0.5 (18 modules) | PowerToys |
+| | RustToys 0.6 (23 modules) | PowerToys |
 |---|---|---|
 | Processes | 1 | one per module, plus helpers (11 on the dev machine) |
-| Executable | ~770 KB, no installer | hundreds of MB installed |
+| Executable | ~1 MB, no installer | hundreds of MB installed |
 | Private memory | ~6–9 MB idle, ~9–13 MB while a tool is open | Command Palette alone ~60 MB |
 | CPU while idle | 0 (blocked in `GetMessageW`) | background timers and services |
 
