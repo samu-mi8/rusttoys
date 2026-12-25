@@ -988,6 +988,25 @@ impl crate::modules::Module for LauncherModule {
         cfg.set_default("launcher.max_rows", 8);
         cfg.set_default("launcher.search_url", web::DEFAULT_SEARCH_URL);
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[
+            O::int(
+                "max_rows",
+                "Rows shown",
+                "How many results the list shows at most",
+                1,
+                20,
+                1,
+            ),
+            O::text(
+                "search_url",
+                "Web search address",
+                "For \"? query\": {query} marks where the search goes",
+            ),
+        ];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &crate::config::Config) {
         let rows = cfg.usize("launcher.max_rows", 8).clamp(1, 20);
         let mut search_url = cfg.str("launcher.search_url", web::DEFAULT_SEARCH_URL);

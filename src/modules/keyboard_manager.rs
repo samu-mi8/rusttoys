@@ -78,6 +78,15 @@ impl Module for KeyboardManager {
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("keyboard_manager.remap", "");
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::text(
+            "remap",
+            "Rules",
+            "CapsLock -> Esc; Ctrl+Q -> Alt+F4 (separated by ;)",
+        )];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let (rules, errors) = parse_rules(&cfg.str("keyboard_manager.remap", ""));
         if !errors.is_empty() {

@@ -87,6 +87,15 @@ impl Module for ImageResizer {
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("image_resizer.presets", DEFAULT_PRESETS);
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::text(
+            "presets",
+            "Presets",
+            "Name WxH or Name N%, separated by ;",
+        )];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         self.presets = parse_presets(&cfg.str("image_resizer.presets", DEFAULT_PRESETS));
         if self.presets.is_empty() {

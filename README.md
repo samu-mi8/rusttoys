@@ -46,6 +46,18 @@ module with an on/off switch and its hotkey: click a hotkey and press a new comb
 to change it. Hotkeys taken by another program are shown in red. The list scrolls with
 the mouse wheel when it does not fit on screen.
 
+Modules with options have a chevron at the right end of their card: click it (or anywhere
+on the card's header) and the options open in rows under the card. Switches flip with a
+click; numbers have `-`/`+` buttons, react to the mouse wheel over them, and can be typed
+after clicking the value; choices cycle with a click (right click goes back, the wheel
+works too); colours show a swatch and a `#RRGGBB` field; text options are a single-line
+field. In a field, `Enter` (or `Tab`, or clicking elsewhere) saves, `Esc` cancels; numbers
+are kept within their range and an invalid value is explained under the label. Every
+change is written to `config.ini` at once and applied to the module straight away (it is
+restarted with the new value if it is on). Options with no editor of their own, such as
+the Text Snippets abbreviations, stay in `config.ini`: **Open config.ini** in the footer
+opens it.
+
 Every RustToys window (Settings, Launcher, popups, overlays) follows the Windows light or
 dark app mode and uses the system accent colour, and switches as soon as either changes in
 the Windows settings. The **Theme** button in the Settings header cycles
@@ -154,7 +166,8 @@ front. It closes by itself when the original window closes.
 
 ### Keyboard Manager details
 
-Rules go in `config.ini`, separated by `;`, and apply after "Reload settings":
+Rules are separated by `;`. Edit them in the module's options in the Settings window
+(applied at once) or in `config.ini` (applied after "Reload settings"):
 
 ```ini
 [keyboard_manager]
@@ -324,7 +337,8 @@ title, used only to choose between several open windows of the same app.
 The hotkey switches highlighting on (a white blip under the cursor confirms it) and off.
 While on, a low-level mouse hook draws a circle under every click that follows the mouse
 while the button is held and fades out on release. The hook exists only while
-highlighting is on. Radius, colours and opacity are in `config.ini`.
+highlighting is on. Radius, colours and opacity are set in the Settings window (or
+`config.ini`).
 
 ### File Locksmith details
 
@@ -343,7 +357,7 @@ Windows considers an image (per-user, no admin rights; on Windows 11 under "Show
 options"). Selecting several pictures gathers them in one window, where you pick a preset:
 
 - **Small** 854×480, **Medium** 1366×768, **Large** 1920×1080, **Phone** 320×568, **Half** 50%.
-  Presets are editable in `config.ini`.
+  Presets are editable in the Settings window or `config.ini`.
 - Pictures keep their aspect ratio and their orientation (a portrait photo fits 768×1366 for
   "Medium"); smaller pictures are not enlarged unless you ask.
 - The copy goes next to the original as `photo (Medium).jpg`, or replaces the original.
@@ -454,7 +468,8 @@ workspace: `--run workspaces "Coding"`; without, it opens the list).
 ```
 src/
   main.rs            host: tray, hotkeys, module registry, --run
-  settings.rs        Settings window
+  settings.rs        Settings window, with the module options editor
+  options.rs         option specs: validation, clamping, stepping, formatting
   config.rs          INI load/save
   hotkey.rs          "Win+Ctrl+T" <-> RegisterHotKey
   keys.rs            keyboard hook threads, sending keys and text
@@ -479,6 +494,27 @@ src/
 Implement `modules::Module` (id, name, description, glyph, optional default hotkey,
 `enable`/`disable`/`activate`) and add it to `modules::all()`. The host handles config,
 hotkey registration, the tray entry and the Settings card.
+
+Options: write their defaults in `default_options` (`cfg.set_default("my_module.size", 8)`)
+and read them in `enable`, as before. To make them editable in the Settings window, also
+list them in `options()` (`src/options.rs`: `Bool`, `Int`, `Float`, `Choice`, `Color`,
+`Text`):
+
+```rust
+fn options(&self) -> &'static [crate::modules::OptionSpec] {
+    use crate::modules::OptionSpec as O;
+    const OPTIONS: &[O] = &[
+        O::int("size", "Size", "In pixels at 100%", 1, 100, 1),
+        O::choice("mode", "Mode", "What happens", &[("fast", "Fast"), ("safe", "Safe")]),
+    ];
+    OPTIONS
+}
+```
+
+Keys are relative to the module's section. A changed option is saved and applied with
+`reconfigure`, which by default disables and re-enables the module; override it when that
+would lose state (the Color Picker only updates its format, keeping its history). A test
+checks that every declared option has a default its editor accepts unchanged.
 
 ## Configuration
 
@@ -631,7 +667,8 @@ OneDrive with `CARGO_TARGET_DIR`.
 
 ### Settings and project
 
-- [ ] Per-module options in the Settings window (today they live in `config.ini`).
+- [x] Per-module options in the Settings window (switches, steppers, choices, colours and
+      text fields under each module's card).
 - [x] Light theme following Windows, and accent colour from the system.
 - [ ] UI strings in one table, so translations can be added.
 - [ ] Release builds on GitHub Releases from CI, and a winget manifest.

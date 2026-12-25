@@ -84,6 +84,18 @@ impl Module for WindowWalker {
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("window_walker.max_rows", 8);
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::int(
+            "max_rows",
+            "Rows shown",
+            "How many windows the list shows at once",
+            1,
+            20,
+            1,
+        )];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let rows = cfg.usize("window_walker.max_rows", 8).clamp(1, 20);
         self.state = Some(State::new(rows));

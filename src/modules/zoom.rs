@@ -87,6 +87,28 @@ impl Module for Zoom {
         cfg.set_default("zoom.level", "2.0");
         cfg.set_default("zoom.step", "0.5");
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[
+            O::float(
+                "level",
+                "Starting level",
+                "Magnification of the first zoom, 1.25-8",
+                1.25,
+                8.0,
+                0.25,
+            ),
+            O::float(
+                "step",
+                "Step",
+                "Change per wheel notch or +/- press",
+                0.05,
+                2.0,
+                0.05,
+            ),
+        ];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let level = parse_f32(&cfg.str("zoom.level", ""), DEFAULT_LEVEL, MIN_LEVEL, MAX_LEVEL);
         self.step = parse_f32(&cfg.str("zoom.step", ""), DEFAULT_STEP, 0.05, 2.0);

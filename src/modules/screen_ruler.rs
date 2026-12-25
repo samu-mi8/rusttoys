@@ -64,6 +64,18 @@ impl Module for ScreenRuler {
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("screen_ruler.tolerance", 30);
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::int(
+            "tolerance",
+            "Edge tolerance",
+            "0-255: how different a colour must be to count as an edge",
+            0,
+            255,
+            5,
+        )];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         self.tolerance = cfg.usize("screen_ruler.tolerance", 30).min(255) as u8;
         unsafe {

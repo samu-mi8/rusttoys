@@ -204,6 +204,43 @@ impl Module for WindowLayouts {
         cfg.set_default("window_layouts.custom", "cols 30 40 30");
         cfg.set_default("window_layouts.move_hotkeys", true);
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[
+            O::choice(
+                "default_layout",
+                "Default layout",
+                "For monitors without a layout picked in the chooser",
+                &[
+                    ("two_columns", "2 columns"),
+                    ("three_columns", "3 columns"),
+                    ("two_rows", "2 rows"),
+                    ("grid", "2 × 2 grid"),
+                    ("priority_grid", "Priority grid"),
+                    ("custom", "Custom"),
+                ],
+            ),
+            O::int(
+                "spacing",
+                "Spacing",
+                "Gap around and between zones, in pixels at 100%",
+                0,
+                100,
+                2,
+            ),
+            O::text(
+                "custom",
+                "Custom layout",
+                "Relative sizes: cols 30 40 30, rows 60 40, or both",
+            ),
+            O::bool(
+                "move_hotkeys",
+                "Move with the keyboard",
+                "Win+Ctrl+Alt+Left/Right move the active window between zones",
+            ),
+        ];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let custom_text = cfg.str("window_layouts.custom", "");
         let custom = match custom_text.trim() {

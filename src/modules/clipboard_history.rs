@@ -87,6 +87,18 @@ impl Module for ClipboardHistory {
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("clipboard_history.max_items", 30);
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::int(
+            "max_items",
+            "Texts kept",
+            "How many copied texts are remembered",
+            1,
+            500,
+            5,
+        )];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let max_items = cfg.usize("clipboard_history.max_items", 30).clamp(1, 500);
         self.state = State::new(max_items);

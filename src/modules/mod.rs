@@ -28,6 +28,7 @@ pub mod workspaces;
 pub mod zoom;
 
 use crate::config::Config;
+pub use crate::options::OptionSpec;
 
 pub trait Module {
     /// Stable id, used as the section name in `config.ini`.
@@ -45,6 +46,18 @@ pub trait Module {
     }
     /// Writes the module's own options (beyond `enabled`/`hotkey`) into `cfg` if missing.
     fn default_options(&self, _cfg: &mut Config) {}
+    /// Options the Settings window lets the user edit, in the order shown (see
+    /// `options.rs`). Keys are relative to the module's section; defaults still come from
+    /// `default_options`.
+    fn options(&self) -> &'static [OptionSpec] {
+        &[]
+    }
+    /// Applies options changed in the Settings window while the module is enabled. The
+    /// default restarts the module; override it to keep state such as a history.
+    fn reconfigure(&mut self, cfg: &Config) {
+        self.disable();
+        self.enable(cfg);
+    }
     /// Acquires the module's resources. Called at start-up and when switched on.
     fn enable(&mut self, cfg: &Config);
     /// Releases every resource. Called when switched off and at exit.
