@@ -37,7 +37,6 @@ use crate::config::Config;
 use crate::util::{rgb, scale, utf16};
 
 const CLASS: PCWSTR = w!("RustToysTextExtractor");
-const ACCENT: COLORREF = rgb(0x60, 0xCD, 0xFF);
 /// How dark the frozen screen gets outside the selection (0-255).
 const DIM_ALPHA: u8 = 130;
 /// Small selections are upscaled before OCR: tiny glyphs recognise badly.
@@ -305,17 +304,18 @@ fn paint(o: &Overlay, dc: HDC, clip: RECT) {
                     ..s
                 },
             ] {
-                fill(buf_dc, edge, ACCENT);
+                fill(buf_dc, edge, crate::ui::theme().accent);
             }
         } else {
             // Hint pill, top centre of the primary-relative virtual screen.
             let hint = hint_rect(o);
             let h = off(hint);
-            let brush = CreateSolidBrush(rgb(0x20, 0x20, 0x20));
+            let t = crate::ui::theme();
+            let brush = CreateSolidBrush(t.bg);
             let pen = windows::Win32::Graphics::Gdi::CreatePen(
                 windows::Win32::Graphics::Gdi::PS_SOLID,
                 1,
-                rgb(0x40, 0x40, 0x40),
+                t.border,
             );
             let ob = SelectObject(buf_dc, brush.into());
             let op = SelectObject(buf_dc, pen.into());
@@ -326,7 +326,7 @@ fn paint(o: &Overlay, dc: HDC, clip: RECT) {
             let _ = DeleteObject(brush.into());
             let _ = DeleteObject(pen.into());
             SelectObject(buf_dc, o.hint_font.into());
-            SetTextColor(buf_dc, rgb(0xF2, 0xF2, 0xF2));
+            SetTextColor(buf_dc, t.text);
             SetBkMode(buf_dc, TRANSPARENT);
             let mut t = utf16("Drag over the text to copy  ·  Esc to cancel");
             let mut hr = h;

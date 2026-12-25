@@ -32,7 +32,7 @@ use super::clipboard_history::caret_or_cursor;
 use super::Module;
 use crate::config::Config;
 use crate::keys::{self, HookThread, KeyEvent};
-use crate::ui::{draw_text, font, round_rect, ACCENT, ACCENT_TEXT, BG, TEXT};
+use crate::ui::{draw_text, font, round_rect, theme};
 use crate::util::{rgb, scale};
 
 const CLASS: PCWSTR = w!("RustToysQuickAccent");
@@ -407,8 +407,9 @@ unsafe fn paint(s: &State, dc: windows::Win32::Graphics::Gdi::HDC) {
         right: w,
         bottom: h,
     };
+    let t = theme();
     crate::ui::fill(mem, full, rgb(0, 0, 0));
-    round_rect(mem, full, d(8), BG, Some(rgb(0x45, 0x45, 0x45)));
+    round_rect(mem, full, d(8), t.bg, Some(t.border));
     SetBkMode(mem, TRANSPARENT);
     let glyphs = font(24, FW_NORMAL.0, w!("Segoe UI"), s.dpi);
     for (i, c) in s.shown.iter().enumerate() {
@@ -419,10 +420,10 @@ unsafe fn paint(s: &State, dc: windows::Win32::Graphics::Gdi::HDC) {
             bottom: pad + ch,
         };
         let color = if i == s.index {
-            round_rect(mem, r, d(6), ACCENT, None);
-            ACCENT_TEXT
+            round_rect(mem, r, d(6), t.accent, None);
+            t.accent_text
         } else {
-            TEXT
+            t.text
         };
         draw_text(mem, glyphs, color, &c.to_string(), r, DT_CENTER | DT_VCENTER);
     }

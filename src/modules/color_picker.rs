@@ -41,10 +41,6 @@ const ZOOM: i32 = 12;
 const PAD: i32 = 8;
 const INFO_H: i32 = 48;
 const OFFSET: i32 = 24;
-const BG: COLORREF = rgb(0x20, 0x20, 0x20);
-const TEXT: COLORREF = rgb(0xF2, 0xF2, 0xF2);
-const SUBTLE: COLORREF = rgb(0x9E, 0x9E, 0x9E);
-const ACCENT: COLORREF = rgb(0x60, 0xCD, 0xFF);
 
 #[derive(PartialEq)]
 enum Phase {
@@ -392,6 +388,7 @@ fn draw(p: &Picker, target: HDC) {
         let dc = CreateCompatibleDC(Some(target));
         let bmp = CreateCompatibleBitmap(target, w, h);
         let old = SelectObject(dc, bmp.into());
+        let t = crate::ui::theme();
         fill(
             dc,
             RECT {
@@ -400,7 +397,7 @@ fn draw(p: &Picker, target: HDC) {
                 right: w,
                 bottom: h,
             },
-            BG,
+            t.bg,
         );
 
         // Zoomed pixels around the cursor.
@@ -470,14 +467,14 @@ fn draw(p: &Picker, target: HDC) {
                     format_hex(p.color)
                 },
                 "Copied!".to_string(),
-                ACCENT,
+                t.accent,
             ),
-            _ => (format_hex(p.color), format_rgb(p.color), SUBTLE),
+            _ => (format_hex(p.color), format_rgb(p.color), t.subtle),
         };
         text(
             dc,
             p.big,
-            TEXT,
+            t.text,
             &line1,
             RECT {
                 left: tl,

@@ -6,9 +6,6 @@
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DeleteDC, DeleteObject,
     Ellipse, EndPaint, GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromPoint, SelectObject,
@@ -31,10 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSCHAR, WM_SYSKEYDOWN, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
-use crate::ui::{
-    draw_text, fill, font, round_rect, text_width, ACCENT, ACCENT_TEXT, BG, CARD, CHIP, CHIP_HOVER, DANGER,
-    SUBTLE, TEXT,
-};
+use crate::ui::{apply_window_theme, draw_text, fill, font, round_rect, text_width, theme};
 use crate::util::{app_icon, private_memory_mb, scale, wide};
 use crate::{autostart, config, hotkey, Host, HotkeyStatus, WM_APP_SETTINGS_CLOSED};
 
@@ -57,6 +51,7 @@ enum Hit {
     Toggle(usize),
     Chip(usize),
     Autostart,
+    Theme,
     ConfigLink,
 }
 
@@ -167,15 +162,7 @@ impl Settings {
             )
             .ok()?;
             me.hwnd = hwnd;
-            let dark: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                4,
-            );
-            let caption = BG;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as *const _, 4);
+            apply_window_theme(hwnd);
             SendMessageW(
                 hwnd,
                 WM_SETICON,
@@ -291,7 +278,7 @@ impl Settings {
         })
     }
 
-    fn layout(&self, dc: HDC) -> (Vec<CardLayout>, RECT, RECT) {
+    fn layout(&self, dc: HDC) -> (Vec<CardLayout>, RECT, RECT, RECT) {
         let w = self.s(WIDTH);
         let m = self.s(MARGIN);
         let mut cards = Vec::new();
@@ -328,6 +315,13 @@ impl Settings {
             right: w - m,
             bottom: self.s(34 + TOGGLE_H),
         };
+        let theme_w = text_width(dc, self.fonts.body, crate::theme::preference().label()) + self.s(24);
+        let theme_chip = RECT {
+            left: w - m - theme_w,
+            top: self.s(66),
+            right: w - m,
+            bottom: self.s(92),
+        };
         let h = self.view_height();
         let link = RECT {
             left: m,
@@ -335,13 +329,13 @@ impl Settings {
             right: m + self.s(130),
             bottom: h - self.s(16),
         };
-        (cards, auto, link)
+        (cards, auto, theme_chip, link)
     }
 
     fn hit(&self, pt: POINT) -> Hit {
         unsafe {
             let dc = windows::Win32::Graphics::Gdi::GetDC(Some(self.hwnd));
-            let (cards, auto, link) = self.layout(dc);
+            let (cards, auto, theme_chip, link) = self.layout(dc);
             windows::Win32::Graphics::Gdi::ReleaseDC(Some(self.hwnd), dc);
             let inside = |r: &RECT| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
             let (area_top, area_bottom) = self.cards_area();
@@ -356,6 +350,9 @@ impl Settings {
             }
             if inside(&auto) {
                 return Hit::Autostart;
+            }
+            if inside(&theme_chip) {
+                return Hit::Theme;
             }
             if inside(&link) {
                 return Hit::ConfigLink;
@@ -387,6 +384,10 @@ impl Settings {
                 }
             }
             Hit::Autostart => autostart::set_enabled(!autostart::is_enabled()),
+            Hit::Theme => {
+                let next = crate::theme::preference().next();
+                self.host_mut().set_theme(next);
+            }
             Hit::ConfigLink => {
                 let p = wide(&config::path().display().to_string());
                 unsafe {
@@ -441,17 +442,18 @@ impl Settings {
             let dc = CreateCompatibleDC(Some(hdc));
             let bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
             let old = SelectObject(dc, bmp.into());
-            fill(dc, rc, BG);
+            let t = theme();
+            fill(dc, rc, t.bg);
             SetBkMode(dc, TRANSPARENT);
-            let (cards, auto, link) = self.layout(dc);
+            let (cards, auto, theme_chip, link) = self.layout(dc);
             let host = self.host();
             let m = self.s(MARGIN);
 
             // Module cards.
             for (i, (slot, l)) in host.slots.iter().zip(&cards).enumerate() {
-                round_rect(dc, l.card, self.s(8), CARD, None);
+                round_rect(dc, l.card, self.s(8), t.card, Some(t.card_border));
                 let gx = l.card.left + self.s(18);
-                let glyph_color = if slot.enabled { ACCENT } else { SUBTLE };
+                let glyph_color = if slot.enabled { t.accent } else { t.subtle };
                 draw_text(
                     dc,
                     self.fonts.glyph,
@@ -470,7 +472,7 @@ impl Settings {
                 draw_text(
                     dc,
                     self.fonts.name,
-                    TEXT,
+                    t.text,
                     slot.module.name(),
                     RECT {
                         left: tl,
@@ -483,10 +485,10 @@ impl Settings {
                 let (desc, desc_color) = match slot.status {
                     HotkeyStatus::Busy => (
                         "Hotkey taken by another program: click it to pick another one",
-                        DANGER,
+                        t.danger,
                     ),
-                    HotkeyStatus::Invalid => ("Invalid hotkey: click it to record a new one", DANGER),
-                    _ => (slot.module.description(), SUBTLE),
+                    HotkeyStatus::Invalid => ("Invalid hotkey: click it to record a new one", t.danger),
+                    _ => (slot.module.description(), t.subtle),
                 };
                 draw_text(
                     dc,
@@ -505,13 +507,17 @@ impl Settings {
                 if let (Some(chip), Some(text)) = (l.chip, self.chip_text(i)) {
                     let recording = self.capture == Some(i);
                     let hovered = self.hover == Hit::Chip(i);
-                    let bg = if hovered && !recording { CHIP_HOVER } else { CHIP };
-                    round_rect(dc, chip, self.s(6), bg, recording.then_some(ACCENT));
+                    let bg = if hovered && !recording {
+                        t.chip_hover
+                    } else {
+                        t.chip
+                    };
+                    round_rect(dc, chip, self.s(6), bg, recording.then_some(t.accent));
                     let color = match slot.status {
-                        _ if recording => ACCENT,
-                        HotkeyStatus::Busy | HotkeyStatus::Invalid => DANGER,
-                        _ if !slot.enabled => SUBTLE,
-                        _ => TEXT,
+                        _ if recording => t.accent,
+                        HotkeyStatus::Busy | HotkeyStatus::Invalid => t.danger,
+                        _ if !slot.enabled => t.subtle,
+                        _ => t.text,
                     };
                     draw_text(dc, self.fonts.body, color, &text, chip, DT_CENTER | DT_VCENTER);
                 }
@@ -527,12 +533,12 @@ impl Settings {
                     right: rc.right,
                     bottom: self.s(HEADER),
                 },
-                BG,
+                t.bg,
             );
             draw_text(
                 dc,
                 self.fonts.title,
-                TEXT,
+                t.text,
                 "RustToys",
                 RECT {
                     left: m,
@@ -542,6 +548,7 @@ impl Settings {
                 },
                 DT_LEFT | DT_VCENTER,
             );
+            let theme_label_left = theme_chip.left - self.s(12) - text_width(dc, self.fonts.body, "Theme");
             let on = host.slots.iter().filter(|s| s.enabled).count();
             let summary = format!(
                 "{on} of {} modules on  ·  {:.1} MB of memory  ·  one process",
@@ -551,20 +558,20 @@ impl Settings {
             draw_text(
                 dc,
                 self.fonts.body,
-                SUBTLE,
+                t.subtle,
                 &summary,
                 RECT {
                     left: m,
                     top: self.s(62),
-                    right: rc.right - m,
+                    right: theme_label_left - self.s(12),
                     bottom: self.s(84),
                 },
-                DT_LEFT | DT_VCENTER,
+                DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
             );
             draw_text(
                 dc,
                 self.fonts.body,
-                TEXT,
+                t.text,
                 "Start with Windows",
                 RECT {
                     left: m,
@@ -575,6 +582,33 @@ impl Settings {
                 DT_RIGHT | DT_VCENTER,
             );
             self.toggle(dc, auto, autostart::is_enabled(), self.hover == Hit::Autostart);
+            draw_text(
+                dc,
+                self.fonts.body,
+                t.text,
+                "Theme",
+                RECT {
+                    left: theme_label_left,
+                    top: theme_chip.top,
+                    right: theme_chip.left - self.s(12),
+                    bottom: theme_chip.bottom,
+                },
+                DT_RIGHT | DT_VCENTER,
+            );
+            let theme_bg = if self.hover == Hit::Theme {
+                t.chip_hover
+            } else {
+                t.chip
+            };
+            round_rect(dc, theme_chip, self.s(6), theme_bg, None);
+            draw_text(
+                dc,
+                self.fonts.body,
+                t.text,
+                crate::theme::preference().label(),
+                theme_chip,
+                DT_CENTER | DT_VCENTER,
+            );
 
             // Footer, also over the cards.
             let (area_top, area_bottom) = self.cards_area();
@@ -586,7 +620,7 @@ impl Settings {
                     right: rc.right,
                     bottom: rc.bottom,
                 },
-                BG,
+                t.bg,
             );
             let max = self.max_scroll();
             if max > 0 {
@@ -604,14 +638,14 @@ impl Settings {
                         bottom: thumb_top + thumb_h,
                     },
                     self.s(2),
-                    CHIP_HOVER,
+                    t.chip_hover,
                     None,
                 );
             }
             let link_color = if self.hover == Hit::ConfigLink {
-                TEXT
+                t.text
             } else {
-                ACCENT
+                t.accent
             };
             draw_text(
                 dc,
@@ -624,7 +658,7 @@ impl Settings {
             draw_text(
                 dc,
                 self.fonts.small,
-                SUBTLE,
+                t.subtle,
                 concat!("v", env!("CARGO_PKG_VERSION"), "  ·  Rust + Win32"),
                 RECT {
                     left: link.right,
@@ -645,17 +679,18 @@ impl Settings {
 
     /// A Windows 11-style switch.
     fn toggle(&self, dc: HDC, r: RECT, on: bool, hovered: bool) {
+        let t = theme();
         let h = r.bottom - r.top;
         let knob = h - self.s(if hovered { 8 } else { 10 });
         let pad = (h - knob) / 2;
         unsafe {
             if on {
-                round_rect(dc, r, h / 2, ACCENT, None);
+                round_rect(dc, r, h / 2, t.accent, None);
             } else {
-                round_rect(dc, r, h / 2, BG, Some(SUBTLE));
+                round_rect(dc, r, h / 2, t.bg, Some(t.subtle));
             }
             let x = if on { r.right - pad - knob } else { r.left + pad };
-            let brush = CreateSolidBrush(if on { ACCENT_TEXT } else { SUBTLE });
+            let brush = CreateSolidBrush(if on { t.accent_text } else { t.subtle });
             let ob = SelectObject(dc, brush.into());
             let op = SelectObject(dc, GetStockObject(NULL_PEN));
             let _ = Ellipse(dc, x, r.top + pad, x + knob + 1, r.top + pad + knob + 1);

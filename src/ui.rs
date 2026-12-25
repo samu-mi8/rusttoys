@@ -1,4 +1,27 @@
 //! Shared GDI drawing helpers and the RustToys palette.
+//!
+//! # Colours: use the theme
+//!
+//! The palette follows the Windows light/dark mode and accent colour (see `theme.rs`).
+//! Take it once per paint and read its fields:
+//!
+//! ```ignore
+//! let t = ui::theme();
+//! fill(dc, rc, t.bg);
+//! draw_text(dc, font, t.text, "Hello", r, DT_LEFT);
+//! ```
+//!
+//! Migration from the old constants is mechanical: `BG` -> `t.bg`, `CARD` -> `t.card`,
+//! `CHIP` -> `t.chip`, `CHIP_HOVER` -> `t.chip_hover`, `TEXT` -> `t.text`, `SUBTLE` ->
+//! `t.subtle`, `ACCENT` -> `t.accent`, `ACCENT_TEXT` -> `t.accent_text`, `DANGER` ->
+//! `t.danger`. Extra roles: `t.selected` (list selection), `t.line` (separators),
+//! `t.border` (popup outlines), `t.card_border`, `t.danger_text`. For a window with a
+//! frame, replace the `DWMWA_USE_IMMERSIVE_DARK_MODE` / `DWMWA_CAPTION_COLOR` calls with
+//! `ui::apply_window_theme(hwnd)`; the host re-applies it and repaints every open
+//! RustToys window when the theme changes. The constants below are the old dark palette,
+//! kept (deprecated) only so unmigrated code still builds.
+
+pub use crate::theme::{apply_to_window as apply_window_theme, theme};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, RECT, SIZE};
@@ -13,14 +36,32 @@ use windows::Win32::Graphics::Gdi::{
 
 use crate::util::{rgb, scale, utf16};
 
+#[deprecated(note = "use `ui::theme().bg`")]
+#[allow(dead_code)]
 pub const BG: COLORREF = rgb(0x20, 0x20, 0x20);
+#[deprecated(note = "use `ui::theme().card`")]
+#[allow(dead_code)]
 pub const CARD: COLORREF = rgb(0x2B, 0x2B, 0x2B);
+#[deprecated(note = "use `ui::theme().chip`")]
+#[allow(dead_code)]
 pub const CHIP: COLORREF = rgb(0x3A, 0x3A, 0x3A);
+#[deprecated(note = "use `ui::theme().chip_hover`")]
+#[allow(dead_code)]
 pub const CHIP_HOVER: COLORREF = rgb(0x45, 0x45, 0x45);
+#[deprecated(note = "use `ui::theme().text`")]
+#[allow(dead_code)]
 pub const TEXT: COLORREF = rgb(0xF2, 0xF2, 0xF2);
+#[deprecated(note = "use `ui::theme().subtle`")]
+#[allow(dead_code)]
 pub const SUBTLE: COLORREF = rgb(0x9E, 0x9E, 0x9E);
+#[deprecated(note = "use `ui::theme().accent`")]
+#[allow(dead_code)]
 pub const ACCENT: COLORREF = rgb(0x60, 0xCD, 0xFF);
+#[deprecated(note = "use `ui::theme().accent_text`")]
+#[allow(dead_code)]
 pub const ACCENT_TEXT: COLORREF = rgb(0x00, 0x1A, 0x28);
+#[deprecated(note = "use `ui::theme().danger`")]
+#[allow(dead_code)]
 pub const DANGER: COLORREF = rgb(0xFF, 0x99, 0xA4);
 
 /// A font `px` pixels tall at 96 DPI, scaled to `dpi`.

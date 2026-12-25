@@ -14,9 +14,6 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint,
     GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject, SetBkMode, DT_CENTER, DT_END_ELLIPSIS,
@@ -48,10 +45,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::Module;
 use crate::config::Config;
-use crate::ui::{
-    draw_text, fill, font, round_rect, ACCENT, ACCENT_TEXT, BG, CARD, CHIP, DANGER, SUBTLE, TEXT,
-};
-use crate::util::{app_icon, rgb, scale, wide};
+use crate::ui::{apply_window_theme, draw_text, fill, font, round_rect, theme};
+use crate::util::{app_icon, scale, wide};
 
 const CLASS: PCWSTR = w!("RustToysLocksmith");
 const VERB: &str = "RustToys.FileLocksmith";
@@ -490,15 +485,7 @@ impl Window {
             WINDOW.store(me, Ordering::Relaxed);
             let win = &mut *me;
             win.hwnd = hwnd;
-            let dark: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                4,
-            );
-            let caption = BG;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as *const _, 4);
+            apply_window_theme(hwnd);
             SendMessageW(
                 hwnd,
                 WM_SETICON,
@@ -733,10 +720,11 @@ impl Window {
     }
 
     fn button(&self, dc: HDC, r: RECT, label: &str, hovered: bool, danger: bool) {
+        let t = theme();
         let (bg, fg) = match (hovered, danger) {
-            (true, true) => (DANGER, rgb(0x2A, 0x05, 0x0A)),
-            (true, false) => (ACCENT, ACCENT_TEXT),
-            (false, _) => (CHIP, TEXT),
+            (true, true) => (t.danger, t.danger_text),
+            (true, false) => (t.accent, t.accent_text),
+            (false, _) => (t.chip, t.text),
         };
         round_rect(dc, r, self.s(5), bg, None);
         draw_text(dc, self.fonts.body, fg, label, r, DT_CENTER | DT_VCENTER);
@@ -750,7 +738,8 @@ impl Window {
             let dc = CreateCompatibleDC(Some(hdc));
             let bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
             let old = SelectObject(dc, bmp.into());
-            fill(dc, rc, BG);
+            let t = theme();
+            fill(dc, rc, t.bg);
             SetBkMode(dc, TRANSPARENT);
             let m = self.s(MARGIN);
 
@@ -759,7 +748,7 @@ impl Window {
             draw_text(
                 dc,
                 self.fonts.title,
-                TEXT,
+                t.text,
                 &name,
                 RECT {
                     left: m,
@@ -772,7 +761,7 @@ impl Window {
             draw_text(
                 dc,
                 self.fonts.small,
-                SUBTLE,
+                t.subtle,
                 &detail,
                 RECT {
                     left: m,
@@ -783,13 +772,13 @@ impl Window {
                 DT_LEFT | DT_VCENTER | DT_PATH_ELLIPSIS,
             );
             let (verdict, color) = match (self.scanning, self.holders.len()) {
-                (true, _) => ("Looking for processes using it…".to_string(), SUBTLE),
+                (true, _) => ("Looking for processes using it…".to_string(), t.subtle),
                 (false, 0) => (
                     "No process is using it: you can move, rename or delete it.".into(),
-                    ACCENT,
+                    t.accent,
                 ),
-                (false, 1) => ("1 process is using it".into(), DANGER),
-                (false, n) => (format!("{n} processes are using it"), DANGER),
+                (false, 1) => ("1 process is using it".into(), t.danger),
+                (false, n) => (format!("{n} processes are using it"), t.danger),
             };
             draw_text(
                 dc,
@@ -808,11 +797,11 @@ impl Window {
             // Rows.
             if !self.scanning && self.holders.is_empty() {
                 let r = self.row_rect(0);
-                round_rect(dc, r, self.s(8), CARD, None);
+                round_rect(dc, r, self.s(8), t.card, Some(t.card_border));
                 draw_text(
                     dc,
                     self.fonts.glyph,
-                    ACCENT,
+                    t.accent,
                     "\u{E73E}",
                     r,
                     DT_CENTER | DT_VCENTER,
@@ -822,7 +811,7 @@ impl Window {
                 let i = self.scroll + v as usize;
                 let Some(h) = self.holders.get(i) else { break };
                 let r = self.row_rect(v);
-                round_rect(dc, r, self.s(8), CARD, None);
+                round_rect(dc, r, self.s(8), t.card, Some(t.card_border));
                 let icon_size = self.s(24);
                 let icon_x = r.left + self.s(14);
                 let icon_y = r.top + (r.bottom - r.top - icon_size) / 2;
@@ -835,7 +824,7 @@ impl Window {
                     _ => draw_text(
                         dc,
                         self.fonts.glyph,
-                        SUBTLE,
+                        t.subtle,
                         "\u{E7C4}", // generic app
                         RECT {
                             left: icon_x,
@@ -853,7 +842,7 @@ impl Window {
                 draw_text(
                     dc,
                     self.fonts.name,
-                    TEXT,
+                    t.text,
                     &h.name,
                     RECT {
                         left: text_left,
@@ -871,7 +860,7 @@ impl Window {
                 draw_text(
                     dc,
                     self.fonts.small,
-                    SUBTLE,
+                    t.subtle,
                     &sub,
                     RECT {
                         left: text_left,
@@ -894,7 +883,7 @@ impl Window {
                 draw_text(
                     dc,
                     self.fonts.small,
-                    SUBTLE,
+                    t.subtle,
                     &shown,
                     RECT {
                         left: refresh.right,

@@ -34,7 +34,6 @@ use crate::util::rgb;
 const BORDER_CLASS: PCWSTR = w!("RustToysPinBorder");
 /// Painted where the border is see-through (colour-keyed away).
 const KEY: COLORREF = rgb(255, 0, 255);
-const BORDER: COLORREF = rgb(0x60, 0xCD, 0xFF);
 const THICKNESS: i32 = 3;
 /// Windows 11 rounds top-level windows with an 8 px radius.
 const RADIUS: i32 = 8;
@@ -291,7 +290,7 @@ unsafe extern "system" fn border_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             let _ = DeleteObject(key.into());
 
             let t = thickness(hwnd);
-            let pen = CreatePen(PS_INSIDEFRAME, t, BORDER);
+            let pen = CreatePen(PS_INSIDEFRAME, t, crate::ui::theme().accent);
             let old_pen = SelectObject(dc, pen.into());
             let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
             let d = 2 * (crate::util::scale(RADIUS, GetDpiForWindow(hwnd).max(96)) + t);

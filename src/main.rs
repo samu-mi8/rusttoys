@@ -12,6 +12,7 @@ mod hotkey;
 mod keys;
 mod modules;
 mod settings;
+mod theme;
 mod tray;
 mod ui;
 mod util;
@@ -31,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SendMessageW, SetWindowLongPtrW, TranslateMessage, ASFW_ANY, CREATESTRUCTW, GWLP_USERDATA, MSG,
     WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP, WM_NCCREATE,
-    WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_TOOLWINDOW,
 };
 
 use config::Config;
@@ -45,6 +46,9 @@ const WM_APP_ACTIVATE: u32 = WM_APP + 2;
 /// `lParam` is a `Box<(String, String)>`: title and text of a notification.
 const WM_APP_NOTIFY: u32 = WM_APP + 3;
 pub const WM_APP_SETTINGS_CLOSED: u32 = WM_APP + 4;
+
+/// Sent to top-level windows when the accent (DWM colorization) colour changes.
+const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 
 /// `COPYDATASTRUCT::dwData` tag for "activate this module".
 const COPYDATA_RUN: usize = 0x5255_4E31; // "RUN1"
@@ -106,6 +110,13 @@ impl Host {
     /// Reads the configuration, starts the enabled modules, registers their hotkeys.
     fn start_modules(&mut self) {
         self.cfg = Config::load();
+        // The theme comes first: modules may create their windows when enabled.
+        let pref = theme::Preference::parse(&self.cfg.str("general.theme", "system"))
+            .unwrap_or(theme::Preference::System);
+        self.cfg.set("general.theme", pref.as_str());
+        if theme::set_preference(pref) {
+            theme::broadcast();
+        }
         for module in modules::all() {
             let id = module.id();
             module.default_options(&mut self.cfg);
@@ -222,6 +233,16 @@ impl Host {
         self.refresh_settings();
     }
 
+    /// `general.theme`, from the Settings window.
+    pub fn set_theme(&mut self, pref: theme::Preference) {
+        self.cfg.set("general.theme", pref.as_str());
+        self.cfg.save();
+        if theme::set_preference(pref) {
+            theme::broadcast();
+        }
+        self.refresh_settings();
+    }
+
     /// Frees every hotkey while the Settings window records a new combination, so the
     /// user can press the current one too.
     pub fn suspend_hotkeys(&mut self) {
@@ -296,6 +317,19 @@ impl Host {
                 }
             }
             WM_APP_SETTINGS_CLOSED => self.settings = None,
+            // Light/dark mode or accent colour changed in the Windows settings.
+            WM_SETTINGCHANGE if is_immersive_color_set(lp) => {
+                if theme::refresh() {
+                    theme::broadcast();
+                }
+                return None;
+            }
+            WM_DWMCOLORIZATIONCOLORCHANGED => {
+                if theme::refresh() {
+                    theme::broadcast();
+                }
+                return None;
+            }
             WM_APP_TRAY => match lp.0 as u32 {
                 WM_LBUTTONUP => self.open_settings(),
                 WM_RBUTTONUP | WM_CONTEXTMENU => self.on_menu(),
@@ -367,6 +401,15 @@ impl Host {
     }
 }
 
+/// Whether a `WM_SETTINGCHANGE` is about the colour settings ("ImmersiveColorSet").
+fn is_immersive_color_set(lp: LPARAM) -> bool {
+    if lp.0 == 0 {
+        return false;
+    }
+    let name = unsafe { PCWSTR(lp.0 as *const u16).to_string() };
+    name.is_ok_and(|n| n == "ImmersiveColorSet")
+}
+
 unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_NCCREATE {
         let cs = &*(lp.0 as *const CREATESTRUCTW);
@@ -428,6 +471,7 @@ fn main() {
 
         // The shell APIs (icons, ShellExecute) expect an STA on the UI thread.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        theme::refresh();
 
         let hinst = GetModuleHandleW(None).expect("module handle");
         let wc = WNDCLASSEXW {
