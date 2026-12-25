@@ -26,7 +26,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
 | **Clipboard History** | `Win+Alt+V` | Remembers the last texts you copied (in memory only) and pastes any of them again |
 | **Text Snippets** | — | Type an abbreviation (`;mail`) and it becomes a longer text, in any app *(off by default)* |
-| **Quick Accent** | — | Hold a letter and tap `Space` to pick `è é ê ë…` *(off by default)* |
+| **Quick Accent** | — | Hold a letter and tap `Space` to pick `è é ê ë…`, or a symbol key for `– « € …` *(off by default)* |
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
 | **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue) |
 | **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
@@ -145,7 +145,30 @@ keeps the plain letter. `Shift` or `Caps Lock` give capitals (`É`).
 
 The strip opens only once the letter has been held for `quick_accent.delay_ms` (250 ms),
 so typing fast ("la casa") never triggers it. While the module is on, a held letter does
-not auto-repeat. Letters: `a c d e g i l n o r s t u y z`. Off by default.
+not auto-repeat. Letters: `a c d e g i l n o r s t u x y z`. Off by default.
+
+`quick_accent.language` (`it`, `fr`, `de`, `es`, `pt` or `all`; default `it`) puts the
+letters that language uses most first: `à` for `a` in Italian, `ä` in German, `ã` in
+Portuguese. Some letters end with symbols: `e` → `€`, `o` → `° º`, `c` → `©`, `r` → `®`,
+`t` → `™`, `x` → `×`.
+
+Punctuation keys work the same way. They are recognised by the character they type on
+the active keyboard layout, so on the Italian layout `?` is `Shift` + the `'` key and on
+the US one `Shift` + `/`; hold `Shift` too while choosing (it does not go backwards then):
+
+| Character typed | Offers | US key | Italian key |
+|---|---|---|---|
+| `-` | `– — − ‑` (en, em dash, minus, non-breaking hyphen) | `-` | `-` (next to right `Shift`) |
+| `'` or `"` | `« » “ ” ‘ ’ „` | `'`, `Shift+'` | `'` (next to `0`), `Shift+2` |
+| `4` or `$` | `€ £ ¥ ¢` | `4`, `Shift+4` | `4`, `Shift+4` |
+| `.` | `… · •` | `.` | `.` |
+| `?` / `!` | `¿` / `¡` | `Shift+/` / `Shift+1` | `Shift+'` / `Shift+1` |
+| `/` | `÷` | `/` | `Shift+7` |
+| `<` / `>` | `≤ ≥ ← →` | `Shift+,` / `Shift+.` | `<` / `Shift+<` |
+| `=` | `≠ ≈ ±` | `=` | `Shift+0` |
+
+Dead keys (the quotes of US International) type nothing until the next key, so they are
+left alone.
 
 ### Mouse Jump details
 
@@ -276,6 +299,8 @@ tolerance = 30
 
 [quick_accent]
 delay_ms = 250
+; it, fr, de, es, pt or all: which accented letters come first
+language = it
 
 [keyboard_manager]
 remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4
@@ -351,8 +376,7 @@ OneDrive with `CARGO_TARGET_DIR`.
       scaled monitors, a guide that stays on screen.
 - [ ] Text Snippets: snippets from the clipboard (`{clipboard}`), cursor placement inside
       the text, per-app snippets, an editor in the Settings window.
-- [ ] Quick Accent: symbols and currencies (`€ £ ¥`, `– —`, `« »`), a choice of languages
-      to order the letters, a configurable activation key.
+- [ ] Quick Accent: a configurable activation key.
 - [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
 - [ ] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
       used, opacity and click-through for the copy.

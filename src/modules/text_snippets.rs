@@ -207,7 +207,7 @@ impl Module for TextSnippets {
 
 /// The text a key produces with the current modifiers and the foreground window's
 /// keyboard layout, without disturbing dead-key state (`ToUnicodeEx` flag 4).
-fn key_text(e: KeyEvent, thread: u32) -> String {
+pub(super) fn key_text(e: KeyEvent, thread: u32) -> String {
     let mut state = [0u8; 256];
     for vk in [
         keys::VK_SHIFT,
