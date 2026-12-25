@@ -63,6 +63,14 @@ dark app mode and uses the system accent colour, and switches as soon as either 
 the Windows settings. The **Theme** button in the Settings header cycles
 System → Light → Dark (`general.theme` in `config.ini`).
 
+**About RustToys** (tray menu, or `--run about`) shows the version, build date and Windows
+build, links to the GitHub repository and the data folder, and what the process costs right
+now, refreshed every second while the window is open: private bytes, working set, Rust heap
+(live, peak, allocations), handles, GDI and USER objects, threads, uptime and CPU time. Each
+module is listed with its state and what it kept when it was switched on (heap, GDI and
+USER objects, handles); see [Memory per module](#memory-per-module) for why that is the
+honest measure.
+
 ### Launcher details
 
 - Ranking: exact name > prefix > word prefix > initials (`vsc` → Visual Studio Code) >
@@ -426,7 +434,8 @@ its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. 
 `find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `zoom`, `keyboard_manager`, `power_menu`,
 `hosts_editor`, `file_locksmith` and `image_resizer` (both take a path:
 `--run image_resizer "C:\photo.jpg"`), and `workspaces` (with a name it restores that
-workspace: `--run workspaces "Coding"`; without, it opens the list).
+workspace: `--run workspaces "Coding"`; without, it opens the list). `--run about` opens the
+About window.
 
 ## Design
 
@@ -464,12 +473,51 @@ workspace: `--run workspaces "Coding"`; without, it opens the list).
 - **Settings** live in `%APPDATA%\RustToys\config.ini` (plain INI written by the Settings
   window, also editable by hand + "Reload settings" in the tray menu); launcher usage
   counts in `usage.tsv` next to it.
+- **Crash log** (`src/crash.rs`): `%APPDATA%\RustToys\crash.log`, written only when
+  RustToys crashes (`general.crash_log = true` by default; `false` turns it off). A panic
+  hook covers Rust panics (the release build aborts on panic, the hook runs first) and
+  `SetUnhandledExceptionFilter` covers Windows exceptions nobody handles, such as an access
+  violation inside an FFI call or a stack overflow. Each entry has the local time, version
+  and build date, Windows build (`CurrentBuild.UBR` and `DisplayVersion` from the registry),
+  thread, the panic message and source location or the exception code, address and faulting
+  access, and up to 48 stack frames as `module+offset` (`RtlCaptureStackBackTrace`). The
+  exception path allocates nothing: paths and the Windows version are prepared at start-up,
+  the entry is formatted into a stack buffer and written with `WriteFile`. Before the log
+  would pass 256 KB it is moved to `crash.old.log`. On the next start, an entry not seen yet
+  (`general.crash_seen` keeps the time stamp of the last one) brings a notification.
+  The release build stays `strip = true`: the frames are not symbolised in the log, but the
+  code layout does not depend on stripping, so building the same commit with
+  `CARGO_PROFILE_RELEASE_STRIP=none` and running `addr2line -f -C -e rusttoys.exe <address>`
+  (address = `0x140000000` + offset) names them. Keeping symbols would cost size for little
+  gain: measured on 0.6, the exe is 1.03 MB stripped, 1.30 MB with `strip = "debuginfo"`
+  (+26%, function names only) and 3.0 MB unstripped.
+- **About** (`src/about.rs`, `src/heap.rs`): the global allocator is `std::alloc::System`
+  wrapped with three relaxed atomic counters (live bytes, peak, allocation count): one
+  `lock xadd` per allocation and per free, a few nanoseconds next to `HeapAlloc` itself, no
+  per-block overhead. It counts only Rust allocations; GDI bitmaps, COM/WIC/OCR buffers,
+  icons, DLLs and stacks are in the private bytes only. `build.rs` sets the build date
+  (`SOURCE_DATE_EPOCH` overrides it).
+
+#### Memory per module
+
+All modules run in one process and share one heap, so exact memory per module is not
+measured. Attributing every allocation would need a "current module" tag around each entry
+point, but most module code is called by Windows directly (window procedures, hook
+callbacks, worker threads), not through the host, and memory allocated in one callback is
+often freed in another, so the tags would be both costly and wrong. Instead the host
+measures each module around `Module::enable`: the change in Rust heap, GDI and USER objects
+and kernel handles is what the module kept when it was switched on, and the About window
+lists it. What a module allocates later (opening its window, a hook while in use) shows
+only in the process totals.
 
 ```
 src/
   main.rs            host: tray, hotkeys, module registry, --run
   settings.rs        Settings window, with the module options editor
   options.rs         option specs: validation, clamping, stepping, formatting
+  about.rs           About window: version, process figures, per-module measurements
+  crash.rs           crash log: panic hook and unhandled-exception filter
+  heap.rs            counting global allocator
   config.rs          INI load/save
   hotkey.rs          "Win+Ctrl+T" <-> RegisterHotKey
   keys.rs            keyboard hook threads, sending keys and text
@@ -524,6 +572,10 @@ Comments go on lines of their own (`;` or `#` first): anything after `=` is the 
 [general]
 ; system (follow Windows), light or dark
 theme = system
+; write %APPDATA%\RustToys\crash.log if RustToys crashes
+crash_log = true
+; written by RustToys: time stamp of the last crash.log entry already notified
+crash_seen = 2026-12-25 09:05:01.007
 
 [launcher]
 enabled = true
@@ -672,4 +724,5 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] Light theme following Windows, and accent colour from the system.
 - [ ] UI strings in one table, so translations can be added.
 - [ ] Release builds on GitHub Releases from CI, and a winget manifest.
-- [ ] Optional crash log and an "About" page with the measured memory of each module.
+- [x] Optional crash log, and an About window with the process figures and what each module
+      keeps when switched on (exact per-module memory is not measurable in one shared heap).

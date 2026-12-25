@@ -6,8 +6,11 @@
 
 #![windows_subsystem = "windows"]
 
+mod about;
 mod autostart;
 mod config;
+mod crash;
+mod heap;
 mod hotkey;
 mod keys;
 mod modules;
@@ -59,6 +62,7 @@ const COPYDATA_RUN: usize = 0x5255_4E31; // "RUN1"
 const CMD_SETTINGS: usize = 1;
 const CMD_AUTOSTART: usize = 2;
 const CMD_RELOAD: usize = 3;
+const CMD_ABOUT: usize = 4;
 const CMD_EXIT: usize = 9;
 const CMD_ACTIVATE: usize = 100; // + module index
 const CMD_TOGGLE: usize = 200; // + module index
@@ -131,6 +135,7 @@ impl Host {
     /// Reads the configuration, starts the enabled modules, registers their hotkeys.
     fn start_modules(&mut self) {
         self.cfg = Config::load();
+        crash::configure(&mut self.cfg);
         // The theme comes first: modules may create their windows when enabled.
         let pref = theme::Preference::parse(&self.cfg.str("general.theme", "system"))
             .unwrap_or(theme::Preference::System);
@@ -159,7 +164,7 @@ impl Host {
         self.cfg.save();
         for i in 0..self.slots.len() {
             if self.slots[i].enabled {
-                self.slots[i].module.enable(&self.cfg);
+                about::measure_enable(&mut *self.slots[i].module, &self.cfg);
             }
             self.register(i);
         }
@@ -233,7 +238,7 @@ impl Host {
             return;
         }
         if on {
-            self.slots[i].module.enable(&self.cfg);
+            about::measure_enable(&mut *self.slots[i].module, &self.cfg);
         } else {
             self.slots[i].module.disable();
         }
@@ -305,6 +310,9 @@ impl Host {
 
     /// Activates a module by id, as its hotkey would. Unknown or disabled: a notification.
     fn run_module(&mut self, id: &str, arg: Option<&str>) {
+        if id == "about" {
+            return about::open(self);
+        }
         match self.slots.iter_mut().find(|s| s.module.id() == id) {
             Some(slot) if slot.enabled => match arg {
                 Some(arg) => slot.module.activate_with(arg),
@@ -426,6 +434,7 @@ impl Host {
             MenuEntry::Separator,
             MenuEntry::item(CMD_AUTOSTART, "Start with Windows", autostart::is_enabled()),
             MenuEntry::item(CMD_RELOAD, "Reload settings", false),
+            MenuEntry::item(CMD_ABOUT, "About RustToys", false),
             MenuEntry::Separator,
             MenuEntry::item(CMD_EXIT, "Exit", false),
         ]);
@@ -436,6 +445,7 @@ impl Host {
                 self.refresh_settings();
             }
             CMD_RELOAD => self.reload(),
+            CMD_ABOUT => about::open(self),
             CMD_EXIT => unsafe {
                 let _ = DestroyWindow(self.hwnd);
             },
@@ -529,6 +539,8 @@ fn main() {
             }
             return;
         }
+
+        crash::install();
 
         // The shell APIs (icons, ShellExecute) expect an STA on the UI thread.
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
