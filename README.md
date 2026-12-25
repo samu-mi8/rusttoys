@@ -17,7 +17,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 
 | Module | Default hotkey | What it does |
 |---|---|---|
-| **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator and unit conversion, `> command` runner, `? web search` |
+| **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, `/ files` through the Windows Search index, inline calculator and unit conversion, `> command` runner, `? web search` |
 | **Window Walker** | `Win+Ctrl+W` | `Alt+Tab` with search: type part of a title or program name, `Enter` switches, `Ctrl+W` closes the window |
 | **Always On Top** | `Win+Ctrl+T` | Pins the active window above all others and outlines it; press again to unpin |
 | **Window Layouts** | `Win+Ctrl+Alt+Z` | Drag a window with `Shift` held to snap it into a zone of its monitor's layout; the hotkey picks the layout |
@@ -94,6 +94,17 @@ honest measure.
   `KiB MiB GiB TiB` binary, `bit kbit Mbit Gbit`). Results have 6 significant digits.
 - Web search: `? query` shows a row that opens the default browser on `launcher.search_url`
   (DuckDuckGo by default; `{query}` marks where the encoded search goes).
+- Files: `/ report` (the space is optional) searches file and folder names in the Windows
+  Search index, the one Explorer and Start use, so only indexed locations are found (add
+  folders in Indexing Options). Words match as prefixes (`/ ann rep` finds `Annual
+  report.docx`); exact and prefix name matches come first, then the index's own ranking,
+  up to 20 rows with the file's icon, folder, date and size. The search starts 150 ms after
+  typing pauses and runs on a worker thread, so app search is never slowed down; until the
+  answer comes the previous rows stay. `Enter` opens the file, `Ctrl+Enter` opens its folder
+  with the file selected, `Ctrl+C` copies its path, `Ctrl+Shift+Enter` opens it as
+  administrator. If the Windows Search service is stopped or disabled, one row says so and
+  `Enter` opens Services. The query goes through `ISearchQueryHelper`, which writes the SQL
+  for the Search OLE DB provider, so what is typed is never pasted into SQL.
 - Keys: `↑ ↓ PgUp PgDn`, `Enter` opens, `Ctrl+Shift+Enter` as administrator, `Esc` clears
   then hides, `Ctrl+Backspace` deletes a word, `Ctrl+V` pastes.
 
@@ -801,7 +812,8 @@ src/
   tray.rs, autostart.rs, util.rs
   modules/
     mod.rs           Module trait + list
-    launcher/        app index, open windows, matcher, calculator, units, web search, UI
+    launcher/        app index, open windows, matcher, calculator, units, web search,
+                     files.rs: Windows Search index (OLE DB worker), UI
     window_walker.rs Alt+Tab with search, on the launcher's window list
     hosts_editor/    window and elevated save; parse.rs: lossless hosts parser
     env_vars/        window; store.rs: registry and --env-save; model.rs: lists, diff
@@ -1030,7 +1042,8 @@ OneDrive with `CARGO_TARGET_DIR`.
       restarts, per-app exclusions.
 - [x] Image Resizer: custom size and format conversion in the window, all frames of
       animated GIFs, JPEG quality setting.
-- [ ] Launcher: currency conversion, files through the Windows Search index.
+- [x] Launcher: files through the Windows Search index (`/ query`).
+- [ ] Launcher: currency conversion.
 - [x] Color Picker: history of picked colours, HSL and other formats.
 - [x] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
