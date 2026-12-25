@@ -5,23 +5,34 @@
 //! Each module gets its own hook thread, so a busy window on the UI thread can never
 //! delay typing. Every event RustToys sends carries [`INJECTED`], and every hook started
 //! here ignores such events: one module's output is never another module's input.
+//!
+//! Modules with per-app behaviour call [`watch_foreground`] from their hook thread: the
+//! executable of the foreground window is then cached on that thread, refreshed by a
+//! WinEvent hook when another window comes to the front, so the keyboard hook reads a
+//! string instead of querying processes for every keystroke.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
-use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
     VIRTUAL_KEY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, EVENT_SYSTEM_FOREGROUND,
+    KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT, WM_KEYDOWN, WM_KEYUP, WM_QUIT,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// Marks the events RustToys injects ("RTKM").
@@ -224,9 +235,120 @@ pub fn send(inputs: &[INPUT]) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Foreground app, cached per hook thread
+
+thread_local! {
+    /// Lowercase file name of the foreground window's executable (`code.exe`).
+    static FOREGROUND_EXE: RefCell<String> = const { RefCell::new(String::new()) };
+    static FOREGROUND_HOOK: Cell<Option<HWINEVENTHOOK>> = const { Cell::new(None) };
+}
+
+/// How app names are compared: lowercase, `.exe` added when there is no extension
+/// (`Code` -> `code.exe`).
+pub fn normalize_app(name: &str) -> String {
+    let n = name.trim().to_lowercase();
+    if n.is_empty() || n.contains('.') {
+        n
+    } else {
+        format!("{n}.exe")
+    }
+}
+
+/// Lowercase file name of a path: `C:\Program Files\App\Code.exe` -> `code.exe`.
+fn file_name_lower(path: &str) -> String {
+    path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase()
+}
+
+/// The executable of the process that owns `hwnd`, as [`normalize_app`] spells it; empty
+/// when it cannot be read (a protected process).
+fn exe_of_window(hwnd: HWND) -> String {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return String::new();
+        }
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return String::new();
+        };
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(process);
+        if ok.is_err() {
+            return String::new();
+        }
+        file_name_lower(&String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+unsafe extern "system" fn on_foreground(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    let exe = exe_of_window(hwnd);
+    FOREGROUND_EXE.with(|f| *f.borrow_mut() = exe);
+}
+
+/// Starts caching the foreground executable on the calling thread, which must pump
+/// messages (a [`HookThread`]: call it from `setup`). Idempotent.
+pub fn watch_foreground() {
+    if FOREGROUND_HOOK.with(|h| h.get()).is_some() {
+        return;
+    }
+    unsafe {
+        let exe = exe_of_window(GetForegroundWindow());
+        FOREGROUND_EXE.with(|f| *f.borrow_mut() = exe);
+        let hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(on_foreground),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
+        if !hook.is_invalid() {
+            FOREGROUND_HOOK.with(|h| h.set(Some(hook)));
+        }
+    }
+}
+
+/// Stops [`watch_foreground`] on the calling thread (call it from `teardown`).
+pub fn unwatch_foreground() {
+    if let Some(hook) = FOREGROUND_HOOK.with(|h| h.take()) {
+        unsafe {
+            let _ = UnhookWinEvent(hook);
+        }
+    }
+    FOREGROUND_EXE.with(|f| f.borrow_mut().clear());
+}
+
+/// Runs `f` with the cached foreground executable (`code.exe`; empty if unknown or if
+/// [`watch_foreground`] was not called on this thread). No system calls.
+pub fn with_foreground_exe<R>(f: impl FnOnce(&str) -> R) -> R {
+    FOREGROUND_EXE.with(|exe| f(&exe.borrow()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_names() {
+        assert_eq!(normalize_app(" Code "), "code.exe");
+        assert_eq!(normalize_app("DevEnv.EXE"), "devenv.exe");
+        assert_eq!(normalize_app(""), "");
+        assert_eq!(file_name_lower(r"C:\Program Files\App\Code.exe"), "code.exe");
+        assert_eq!(file_name_lower("x.exe"), "x.exe");
+        assert_eq!(with_foreground_exe(|e| e.to_string()), "", "not watching");
+    }
 
     #[test]
     fn text_uses_keys_for_line_breaks() {

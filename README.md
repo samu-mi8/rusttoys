@@ -34,10 +34,10 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
 | **Zoom** | `Win+Shift+Z` | Magnifies the screen around the cursor for presentations; wheel or `+`/`-` change the level |
 | **Workspaces** | `Win+Ctrl+Alt+W` | Saves the open app windows and where they are under a name; restoring moves them back and starts the missing apps |
-| **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), rules in `config.ini` |
+| **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), per app or to a text, rules in `config.ini` |
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Power Menu** | `Win+Ctrl+Alt+P` | Lock, sleep, hibernate, sign out, restart, shut down or turn the screen off, from the keyboard |
-| **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
+| **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset or custom size and another format, metadata and GIF animation kept |
 | **Hosts File Editor** | — | Lists the entries of the `hosts` file: switch them on and off, add, edit, delete; asks for admin rights only to save (from the tray) |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
@@ -232,7 +232,7 @@ Rules are separated by `;`. Edit them in the module's options in the Settings wi
 
 ```ini
 [keyboard_manager]
-remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; RAlt -> RCtrl; ScrollLock -> None
+remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; RAlt -> RCtrl; ScrollLock -> None; F13 -> "Best regards,\nSamuele"; [code.exe, devenv] Ctrl+Shift+D -> Ctrl+D; [!game.exe] Win -> None
 ```
 
 - A key mapped to a key is held down for as long as the original, so modifiers work too
@@ -243,10 +243,24 @@ remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; RAlt -> RCtrl; ScrollLock -> None
   only one. Key names: letters, digits, `F1`-`F24`, `Num0`-`Num9`, arrows, `Home`, `End`,
   `PgUp`, `PgDn`, `Insert`, `Delete`, `Backspace`, `Tab`, `Enter`, `Space`, `Esc`, `CapsLock`,
   `NumLock`, `ScrollLock`, `Pause`, `PrintScreen`, `Apps`, media and volume keys.
+- **Key to text**: a quoted target is typed as Unicode text, whatever the keyboard layout:
+  `F13 -> "text"`, `Ctrl+Alt+M -> "name@example.com"`. Inside the quotes `\n` is Enter, `\t`
+  Tab, `\"` a quote and `\\` a backslash; a `;` does not end the rule. Modifiers held for the
+  shortcut are released while the text is typed and put back afterwards.
+- **Per-app rules**: a list of executables in brackets before a rule limits it to those apps
+  (`[code.exe, devenv] Ctrl+Q -> Alt+F4`); with `!` first it applies everywhere except there
+  (`[!game.exe, steam.exe] Win -> None`). Names are case-insensitive and `.exe` may be left
+  out. For the same key, rules for named apps win over `[!...]` rules, which win over rules
+  without a list; otherwise the first written wins. Store apps (UWP) run inside
+  `applicationframehost.exe`, which is the name they match.
 
-Rules that cannot be read are reported in a notification and skipped. The keyboard hook runs
-on a thread of its own, so a busy window can never delay typing, and exists only while the
-module is on and has rules. Keys RustToys sends are marked, so rules never chain.
+Rules that cannot be read are reported in a notification with the reason
+(`"Foo -> A" (unknown key or shortcut "Foo")`) and skipped. The keyboard hook runs on a
+thread of its own, so a busy window can never delay typing, and exists only while the module
+is on and has rules. With per-app rules the same thread keeps the name of the foreground app
+in memory, refreshed by a WinEvent hook (`EVENT_SYSTEM_FOREGROUND`) when another window
+comes to the front: a keystroke only compares strings, it never queries processes. Without
+per-app rules that hook is not installed. Keys RustToys sends are marked, so rules never chain.
 
 ### Clipboard History details
 
@@ -288,6 +302,22 @@ works whatever the keyboard layout.
 per character after it (a line break, an accented letter or an emoji with a skin tone
 count as one), so `b = <b>{cursor}</b>` leaves you typing between the tags. Editors that
 indent new lines by themselves may land it a few characters off.
+
+**Per-app snippets** go in a section named after the app's executable; they expand only
+there, and in that app they win over a general snippet with the same abbreviation:
+
+```ini
+[text_snippets.code.exe]
+log = console.log({cursor})
+sig = // Samuele
+```
+
+The section flattens to keys like `code.exe.log` inside `[text_snippets]`, which is an
+equivalent way to write it (and the form the Settings window writes back when it saves the
+file). A key names an app when it contains `.exe.`, so ordinary abbreviations with dots
+(`e.g`) stay general. With per-app snippets the hook thread keeps the name of the
+foreground app in memory, refreshed by a WinEvent hook when another window comes to the
+front (the same helper the Keyboard Manager uses): typing never queries processes.
 
 To recognise abbreviations the module keeps the last 40 characters typed, **in memory
 only**, and forgets them on `Enter`, `Tab`, arrow keys, shortcuts and when another window
@@ -415,18 +445,34 @@ administrator. Selecting several items in Explorer gathers them in one window.
 
 While enabled, the module adds "Resize pictures" to the context menu of every file
 Windows considers an image (per-user, no admin rights; on Windows 11 under "Show more
-options"). Selecting several pictures gathers them in one window, where you pick a preset:
+options"). Selecting several pictures gathers them in one window, where you pick a size:
 
 - **Small** 854×480, **Medium** 1366×768, **Large** 1920×1080, **Phone** 320×568, **Half** 50%.
   Presets are editable in the Settings window or `config.ini`.
-- Pictures keep their aspect ratio and their orientation (a portrait photo fits 768×1366 for
-  "Medium"); smaller pictures are not enlarged unless you ask.
-- The copy goes next to the original as `photo (Medium).jpg`, or replaces the original.
+- **Custom**: type a width, a height or both, or a percent (typing in one clears the
+  other). With one side only, the other follows the aspect ratio; with both, the picture
+  fits inside that box as typed (unlike presets, a custom box does not turn for portrait
+  pictures). Digits typed anywhere in the window go to the custom width; `Tab` moves
+  between the fields. Copies are named after the size: `photo (800x600).jpg`,
+  `photo (800w).jpg`, `photo (600h).jpg`, `photo (50%).jpg`.
+- Pictures keep their aspect ratio and presets their orientation (a portrait photo fits
+  768×1366 for "Medium"); smaller pictures are not enlarged unless you ask. A percent is
+  applied as typed (above 100% enlarges).
+- **Format**: *Same* (the original's), *JPEG*, *PNG*, *BMP*, and *WebP* when a WebP encoder
+  is installed (Windows ships a WebP decoder, not always an encoder: the window lists WebP
+  only if WIC enumerates one). JPEG uses `jpeg_quality` (1-100, default 90), also passed to
+  a WebP encoder. Transparent areas become white in formats without transparency.
+- The copy goes next to the original as `photo (Medium).jpg`, or replaces the original when
+  it keeps the original's format (a converted copy is always a new file).
 
 Resizing uses WIC (the Windows Imaging Component) on a worker thread, with high-quality
-cubic scaling. JPEG, PNG, BMP, GIF and TIFF keep their format and metadata (EXIF,
-orientation, colour profile); formats Windows can read but not write (HEIC, WebP, RAW…)
-become JPEG. Animated GIFs and multi-page TIFFs keep their first frame only.
+cubic scaling. With *Same*, JPEG, PNG, BMP, GIF and TIFF (and WebP with an encoder) keep
+their format and metadata (EXIF, orientation, colour profile); formats Windows can read but
+not write (HEIC, RAW…) become JPEG. **Animated GIFs** that stay GIFs keep every frame, the
+frame delays and the loop count: frames are first composed on the full picture (offsets,
+transparency, disposal), then each one is scaled the same way and written as a full frame
+with a palette of its own. Animated GIFs converted to another format, and multi-page TIFFs,
+keep their first frame only.
 
 ### Power Menu details
 
@@ -685,7 +731,8 @@ delay_ms = 250
 language = it
 
 [keyboard_manager]
-remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4
+; [apps] From -> To; To is a key, a shortcut, None or a "quoted text"
+remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; [code.exe] F13 -> "TODO: "
 
 [zoom]
 ; starting magnification, 1.25-8
@@ -695,6 +742,8 @@ step = 0.5
 
 [image_resizer]
 presets = Small 854x480; Medium 1366x768; Large 1920x1080; Phone 320x568; Half 50%
+; 1-100, for JPEG (and WebP) copies
+jpeg_quality = 90
 
 [power_menu]
 enabled = true
@@ -761,17 +810,18 @@ OneDrive with `CARGO_TARGET_DIR`.
 
 - [ ] Clipboard History: pinned entries, images, optional encrypted persistence across
       restarts, per-app exclusions.
-- [ ] Image Resizer: custom size and format conversion in the window, all frames of
+- [x] Image Resizer: custom size and format conversion in the window, all frames of
       animated GIFs, JPEG quality setting.
 - [ ] Launcher: currency conversion, files through the Windows Search index.
 - [x] Color Picker: history of picked colours, HSL and other formats.
 - [x] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
-- [ ] Keyboard Manager: rules that apply only in some apps, remapping a key to a text, an
-      editor for the rules in the Settings window.
+- [x] Keyboard Manager: rules that apply only in some apps, remapping a key to a text.
+- [ ] Keyboard Manager: an editor for the rules in the Settings window.
 - [x] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
-- [ ] Text Snippets: per-app snippets, an editor in the Settings window.
+- [x] Text Snippets: per-app snippets.
+- [ ] Text Snippets: an editor in the Settings window.
 - [ ] Quick Accent: a configurable activation key.
 - [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
 - [x] Window Layouts: restoring a window's size when it is dragged out of a zone, moving to
