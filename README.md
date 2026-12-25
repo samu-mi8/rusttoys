@@ -32,6 +32,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
 | **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), rules in `config.ini` |
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
+| **Power Menu** | `Win+Ctrl+Alt+P` | Lock, sleep, hibernate, sign out, restart, shut down or turn the screen off, from the keyboard |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
@@ -187,6 +188,23 @@ cubic scaling. JPEG, PNG, BMP, GIF and TIFF keep their format and metadata (EXIF
 orientation, colour profile); formats Windows can read but not write (HEIC, WebP, RAW…)
 become JPEG. Animated GIFs and multi-page TIFFs keep their first frame only.
 
+### Power Menu details
+
+The hotkey opens a small menu in the middle of the monitor you are working on. Each action
+has a letter: `L` Lock, `O` Screen off, `S` Sleep, `H` Hibernate, `I` Sign out, `R` Restart,
+`U` Shut down (the Win+X letters where Windows has one); `↑ ↓` and `Enter` or a click work
+too. Sign out, restart and shut down ask first: the row turns red and runs only when you
+press its letter or `Enter` again; `Esc` cancels the question, a second `Esc` closes the
+menu, as does clicking elsewhere. Holding a key never confirms (auto-repeat is ignored).
+
+- Actions run once every key is released, so the release of `Enter` cannot wake the screen
+  that was just turned off.
+- Sleep and Hibernate use `SetSuspendState`; Hibernate is listed only when it is turned on
+  (`powercfg /hibernate on`). On Modern Standby PCs, which have no classic sleep, Sleep
+  turns the screen off, which is how they go to standby.
+- Sign out, restart and shut down use `ExitWindowsEx` without forcing: apps with unsaved
+  work can still ask to save it. Shut down is a full shutdown, not Fast Startup's.
+
 ### Paste As Plain Text details
 
 The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) and sends
@@ -198,7 +216,7 @@ The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) 
 its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
 `launcher`, `always_on_top`, `color_picker`, `text_extractor`, `plain_paste`,
 `screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
-`find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `keyboard_manager`, `file_locksmith` and
+`find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `keyboard_manager`, `power_menu`, `file_locksmith` and
 `image_resizer` (both take a path: `--run image_resizer "C:\photo.jpg"`).
 
 ## Design
@@ -237,7 +255,7 @@ src/
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
     crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
-    keyboard_manager.rs file_locksmith.rs image_resizer.rs awake.rs
+    keyboard_manager.rs file_locksmith.rs image_resizer.rs power_menu.rs awake.rs
 ```
 
 ### Adding a module
@@ -282,6 +300,10 @@ remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4
 
 [image_resizer]
 presets = Small 854x480; Medium 1366x768; Large 1920x1080; Phone 320x568; Half 50%
+
+[power_menu]
+enabled = true
+hotkey = Win+Ctrl+Alt+P
 
 [awake]
 keep_display = false
@@ -331,7 +353,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] **Zoom**: magnify the area around the cursor while a hotkey is held (presentations).
 - [ ] **Window walker**: `Alt+Tab` replacement with search, built on the Launcher's window
       list.
-- [ ] **Power menu**: one hotkey for lock, sleep, restart, shut down and turning the screen
+- [x] **Power menu**: one hotkey for lock, sleep, restart, shut down and turning the screen
       off.
 
 ### Improvements to existing modules
