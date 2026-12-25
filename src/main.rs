@@ -45,6 +45,8 @@ const WM_APP_ACTIVATE: u32 = WM_APP + 2;
 /// `lParam` is a `Box<(String, String)>`: title and text of a notification.
 const WM_APP_NOTIFY: u32 = WM_APP + 3;
 pub const WM_APP_SETTINGS_CLOSED: u32 = WM_APP + 4;
+/// `lParam` is a `Box<(String, String)>`: a `config.ini` key and its new value.
+const WM_APP_SET_OPTION: u32 = WM_APP + 16;
 
 /// `COPYDATASTRUCT::dwData` tag for "activate this module".
 const COPYDATA_RUN: usize = 0x5255_4E31; // "RUN1"
@@ -69,6 +71,24 @@ pub fn notify(title: &str, text: &str) {
         let _ = PostMessageW(
             Some(HWND(hwnd as *mut _)),
             WM_APP_NOTIFY,
+            WPARAM(0),
+            LPARAM(Box::into_raw(payload) as isize),
+        );
+    }
+}
+
+/// Stores an option a module changed from its own UI (`section.key`) in `config.ini`.
+/// Callable from any thread.
+pub fn set_option(key: &str, value: &str) {
+    let hwnd = HOST_HWND.load(Ordering::Relaxed);
+    if hwnd == 0 {
+        return;
+    }
+    let payload = Box::new((key.to_string(), value.to_string()));
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(hwnd as *mut _)),
+            WM_APP_SET_OPTION,
             WPARAM(0),
             LPARAM(Box::into_raw(payload) as isize),
         );
@@ -296,6 +316,11 @@ impl Host {
                 }
             }
             WM_APP_SETTINGS_CLOSED => self.settings = None,
+            WM_APP_SET_OPTION => {
+                let payload = unsafe { Box::from_raw(lp.0 as *mut (String, String)) };
+                self.cfg.set(&payload.0, &payload.1);
+                self.cfg.save();
+            }
             WM_APP_TRAY => match lp.0 as u32 {
                 WM_LBUTTONUP => self.open_settings(),
                 WM_RBUTTONUP | WM_CONTEXTMENU => self.on_menu(),
