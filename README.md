@@ -231,6 +231,16 @@ the original window, so no pixels are copied and RustToys does no work to keep i
 Resize the copy and the content scales with it; click it to bring the original to the
 front. It closes by itself when the original window closes.
 
+- **Opacity**: `Ctrl+wheel` over a copy makes it more or less see-through, in steps of 10%
+  from 100% down to 30%; the same steps are in its **right-click menu**. New copies start at
+  `crop_and_lock.opacity` (also in the Settings window).
+- **Click-through**: `T` (with the copy active) or "Click-through" in the right-click menu
+  lets clicks go to whatever is below the copy, so a see-through copy can sit over your
+  work. A click-through window cannot be clicked back, so the way back is the **module
+  hotkey** (or Crop And Lock in the tray menu): while any copy is click-through, it makes
+  every copy clickable again instead of starting a new crop (a notification says so), and
+  the next press crops as usual.
+
 ### Keyboard Manager details
 
 Rules are separated by `;`. Edit them in the module's options in the Settings window
@@ -919,6 +929,11 @@ tolerance = 30
 ; px (physical pixels) or dip (pixels at 100% scaling); U switches while measuring
 units = px
 
+[crop_and_lock]
+hotkey = Win+Alt+T
+; percent (30-100) of new live copies; Ctrl+wheel on a copy changes it
+opacity = 100
+
 [quick_accent]
 delay_ms = 250
 ; it, fr, de, es, pt or all: which accented letters come first
@@ -1045,8 +1060,9 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] Window Layouts: restoring a window's size when it is dragged out of a zone, moving to
       the next monitor after the last zone.
 - [ ] Window Layouts: a graphical zone editor.
+- [x] Crop And Lock: opacity and click-through for the copy.
 - [ ] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
-      used, opacity and click-through for the copy.
+      used.
 
 ### Settings and project
 
