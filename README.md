@@ -30,8 +30,8 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Text Snippets** | — | Type an abbreviation (`;mail`) and it becomes a longer text, in any app *(off by default)* |
 | **Quick Accent** | — | Hold a letter and tap `Space` to pick `è é ê ë…`, or a symbol key for `– « € …` *(off by default)* |
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
-| **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue) |
-| **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
+| **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue), optionally with a spotlight on the cursor |
+| **Mouse Jump** | `Win+Shift+D` | A small live picture of all your monitors: click a spot and the cursor jumps there; hovering names the window |
 | **Zoom** | `Win+Shift+Z` | Magnifies the screen around the cursor for presentations; wheel or `+`/`-` change the level |
 | **Workspaces** | `Win+Ctrl+Alt+W` | Saves the open app windows and where they are under a name; restoring moves them back and starts the missing apps |
 | **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), per app or to a text, rules in `config.ini` |
@@ -439,7 +439,23 @@ left alone.
 
 The hotkey shows the whole desktop, every monitor outlined, in a picture half the size of
 the current monitor and centred on the cursor. Click a spot and the cursor jumps there;
-`Esc`, a right click or clicking elsewhere closes it. Handy on big or multiple monitors.
+`Ctrl+click` also brings the window under that spot to the front. `Esc`, a right click or
+clicking elsewhere closes it. Handy on big or multiple monitors.
+
+The picture is live: videos keep playing and text keeps appearing in it. The desktop itself
+(wallpaper and icons) cannot be shown live, because DWM thumbnails need a top-level source
+window and the shell draws the wallpaper differently across Windows builds. So the picture
+is a screenshot taken when the hotkey is pressed, with a DWM thumbnail of each visible
+window (the 48 frontmost) laid over it at its scaled position, back to front. The
+compositor keeps the thumbnails up to date without RustToys copying pixels or running a
+timer, and all of them are unregistered when the picture closes. Windows that open or move
+while it is shown are not followed, and a window's thumbnail can cover the monitor
+outlines. `mouse_jump.live = false` shows the plain screenshot instead.
+
+Hovering shows the title and icon of the window under the pointer in a small label next to
+it (a dialog is named after its app window; nothing is shown over the bare desktop). The
+window is found in the list taken when the picture opened, front to back, by its visible
+frame: `WindowFromPoint` would only find the picture itself, which covers that spot.
 
 ### Zoom details
 
@@ -507,6 +523,22 @@ While on, a low-level mouse hook draws a circle under every click that follows t
 while the button is held and fades out on release. The hook exists only while
 highlighting is on. Radius, colours and opacity are set in the Settings window (or
 `config.ini`).
+
+`mouse_highlighter.spotlight` adds a spotlight that stays on the cursor the whole time
+highlighting is on (click circles still show on top of it):
+
+- `ring`: a soft halo in the left-click colour around the cursor. It is a small
+  click-through layered window whose picture is drawn once per monitor scale; following
+  the mouse only moves it.
+- `dim`: the desktop is darkened except a circle around the cursor, like Find My Mouse but
+  persistent. One click-through layered window covers the virtual screen (about 4 bytes
+  per desktop pixel while on); each move redraws and hands to the compositor only the
+  squares around the old and the new hole.
+
+Moves reported by the hook are coalesced into a single posted message, so a burst of
+events costs one redraw; there is no timer, and nothing runs while the mouse is still.
+`spotlight_radius` (pixels at 100%) and `spotlight_opacity` (percent: the halo, or how dark
+the screen gets) tune it.
 
 ### File Locksmith details
 
@@ -820,7 +852,8 @@ opens the templates folder). `--run about` opens the About window.
   enabled or in use**: the Always On Top WinEvent hook exists only while a window is pinned,
   the Color Picker's low-level hooks only while picking, the Mouse Highlighter's only while
   highlighting, the Keyboard Manager's only while it has rules, the Text Extractor's,
-  Screen Ruler's and Mouse Jump's screenshots only while open. A disabled module costs a
+  Screen Ruler's and Mouse Jump's screenshots (and Mouse Jump's window thumbnails) only
+  while open. A disabled module costs a
   few bytes.
 - **Keyboard hooks** (`src/keys.rs`): Keyboard Manager, Quick Accent, Text Snippets and
   Shortcut Guide each run their low-level hook on a thread of their own, so a busy window never delays typing.
@@ -1011,6 +1044,16 @@ left_color = #FFD60A
 right_color = #3BA0FF
 ; percent
 opacity = 60
+; off, ring or dim: a spotlight on the cursor while highlighting is on
+spotlight = off
+; pixels at 100% scaling (20-400)
+spotlight_radius = 80
+; percent (10-90): the ring, or how dark the screen gets
+spotlight_opacity = 45
+
+[mouse_jump]
+; live window thumbnails over the screenshot (false: the screenshot only)
+live = true
 
 [screen_ruler]
 ; 0-255, how different a colour must be to count as an edge
@@ -1142,7 +1185,8 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] Launcher: currency conversion, files through the Windows Search index.
 - [x] Color Picker: history of picked colours, HSL and other formats.
 - [x] Text Extractor: choose the OCR language, keep line breaks or join lines.
-- [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
+- [x] Mouse Highlighter: optional always-on spotlight around the cursor (a ring, or the
+      screen dimmed around it).
 - [x] Keyboard Manager: rules that apply only in some apps, remapping a key to a text.
 - [x] Keyboard Manager: an editor for the rules in the Settings window.
 - [x] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
@@ -1150,7 +1194,8 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] Text Snippets: per-app snippets.
 - [x] Text Snippets: an editor in the Settings window.
 - [ ] Quick Accent: a configurable activation key.
-- [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
+- [x] Mouse Jump: live preview (DWM thumbnails of the windows over a snapshot of the
+      desktop), window titles on hover, `Ctrl+click` to also activate a window.
 - [x] Window Layouts: restoring a window's size when it is dragged out of a zone, moving to
       the next monitor after the last zone.
 - [ ] Window Layouts: a graphical zone editor.
