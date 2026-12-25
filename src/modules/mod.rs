@@ -8,6 +8,7 @@ pub mod awake;
 pub mod clipboard_history;
 pub mod color_picker;
 pub mod crop_and_lock;
+pub mod env_vars;
 pub mod file_locksmith;
 pub mod find_my_mouse;
 pub mod hosts_editor;
@@ -116,6 +117,7 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(peek::Peek::default()),
         Box::new(power_menu::PowerMenu),
         Box::new(hosts_editor::HostsEditor),
+        Box::new(env_vars::EnvVars),
         Box::new(shortcut_guide::ShortcutGuide::default()),
         Box::new(awake::Awake),
     ]

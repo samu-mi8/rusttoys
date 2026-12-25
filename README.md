@@ -41,6 +41,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Shortcut Guide** | hold `Win` | Hold the Windows key for a moment: an overlay lists the RustToys hotkeys (as configured) and the most useful Windows shortcuts |
 | **Peek** | `Ctrl+Space` (in File Explorer) | Previews the selected file without opening an app: pictures, text and code, PDFs and documents through the shell preview handlers; arrows walk the folder |
 | **Hosts File Editor** | — | Lists the entries of the `hosts` file: switch them on and off, add, edit, delete; asks for admin rights only to save (from the tray) |
+| **Environment Variables** | — | Edits user and system variables, keeping their type, with `Path` and other lists edited entry by entry (missing folders and duplicates marked); admin rights only to save system ones (from the tray) |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
 The **Settings** window (tray icon click, or start `rusttoys.exe` again) lists every
@@ -613,6 +614,43 @@ Type in the box to filter by address, host name or comment; `↑ ↓` select, `E
   prompt): that helper checks the file, makes the backup, replaces `hosts` and exits. The
   rest of RustToys never runs elevated. Windows picks up the change by itself.
 
+### Environment Variables details
+
+Opens from the tray menu (or `--run env_vars`) with two tabs: **User** (`HKCU\Environment`)
+and **System** (`HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment`). Each
+row shows the name and the value; a value that refers to others (`%USERPROFILE%\bin`) is
+stored as `REG_EXPAND_SZ`, marked `expand`, and its expansion is shown in grey below it.
+Type in the box to filter by name or value; `↑ ↓` select, `Enter` or a double click edits,
+`Ctrl+N` adds, `Ctrl+Tab` switches tab, `Ctrl+S` saves, `Esc` cancels an edit, clears the
+filter, then closes.
+
+- **Types are kept**: editing a value never changes `REG_SZ` into `REG_EXPAND_SZ` or back
+  unless you tick or untick "Expand %references%". A new variable whose value contains a
+  `%NAME%` reference starts as expandable. Values of other registry types are left alone.
+- **Lists**: `Path`, `PATHEXT`, `PSModulePath`, and any value of `;`-separated entries that
+  all look like folders, open in a list editor: one entry per row, in search order, with
+  Add, Remove, Move up/down (`Ctrl+↑ ↓`) and an edit box for the selected entry. Entries
+  whose folder does not exist (after expanding `%VAR%`) are shown in amber as `missing`;
+  repeats (ignoring case, quotes and a trailing `\`) are marked `duplicate`. "Remove
+  duplicates" keeps the first of each, "Remove missing" and "Remove empty" do what they
+  say; nothing is dropped otherwise, and untouched entries keep their exact spelling
+  (quoted entries containing `;` included). Network paths are not checked. "Edit as text"
+  and "Edit as list" switch between the two views without changing the value.
+- **Warnings** (they never block saving): a value longer than 32,767 characters, which
+  Windows will not pass to programs, and a `Path` longer than 2,047, which some older
+  programs cut short.
+- Nothing is written until **Save**; **Revert** reloads both tabs. Unsaved changes show in
+  the title, the header and the tab (`User •`), changed rows have a dot, and closing with
+  changes asks first. If another program changed the variables since they were read, Save
+  warns once before writing.
+- Saving writes **only what changed** (new, changed and deleted variables; a rename is a
+  delete and a set). User variables are written directly. System variables need admin
+  rights: if RustToys is not elevated, the changes go to a temp file and
+  `rusttoys.exe --env-save <file>` runs elevated (one UAC prompt), checks the file and
+  applies just those changes. The rest of RustToys never runs elevated. Then
+  `WM_SETTINGCHANGE` "Environment" is broadcast, so Explorer and programs started from now
+  on get the new values (programs already running keep theirs).
+
 ### Paste As Plain Text details
 
 The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) and sends
@@ -626,11 +664,12 @@ its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. 
 `text_extractor`, `plain_paste`,
 `screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
 `find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `zoom`, `keyboard_manager`, `power_menu`,
-`shortcut_guide` (shows the guide until a key or click), `hosts_editor`, `file_locksmith`,
-`image_resizer` and `peek` (all three take a path: `--run image_resizer "C:\photo.jpg"`;
-`peek` without one previews the selection of the front File Explorer window), and
-`workspaces` (with a name it restores that workspace: `--run workspaces "Coding"`; without,
-it opens the list). `--run about` opens the About window.
+`shortcut_guide` (shows the guide until a key or click), `hosts_editor`, `env_vars`,
+`file_locksmith`, `image_resizer` and `peek` (all three take a path:
+`--run image_resizer "C:\photo.jpg"`; `peek` without one previews the selection of the
+front File Explorer window), and `workspaces` (with a name it restores that workspace:
+`--run workspaces "Coding"`; without, it opens the list). `--run about` opens the About
+window.
 
 ## Design
 
@@ -724,6 +763,7 @@ src/
     launcher/        app index, open windows, matcher, calculator, units, web search, UI
     window_walker.rs Alt+Tab with search, on the launcher's window list
     hosts_editor/    window and elevated save; parse.rs: lossless hosts parser
+    env_vars/        window; store.rs: registry and --env-save; model.rs: lists, diff
     window_layouts/  zone geometry, drag tracking and snapping, zones overlay, layout chooser
     clipboard_history/ dib.rs images, owner.rs per-app exclusions, store.rs DPAPI file
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
@@ -931,7 +971,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] **New+**: "New from template" in Explorer's context menu, from a folder of templates.
 - [x] **Text snippets**: type an abbreviation (`;mail`) and it expands into a longer text.
 - [x] **Hosts File Editor**: view and toggle entries of the `hosts` file, elevating only to save.
-- [ ] **Environment Variables**: edit user and system variables, with `PATH` as a list.
+- [x] **Environment Variables**: edit user and system variables, with `PATH` as a list.
 - [ ] **Registry Preview**: open a `.reg` file and see, key by key, what it would change
       before importing it.
 - [x] **Zoom**: magnify the area around the cursor with a hotkey (presentations), through

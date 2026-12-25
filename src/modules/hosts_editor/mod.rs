@@ -73,8 +73,8 @@ const EXIT_OK: u32 = 0;
 const EXIT_BAD_FILE: u32 = 2;
 const EXIT_BACKUP: u32 = 3;
 const EXIT_WRITE: u32 = 4;
-const CANCELLED: u32 = ERROR_CANCELLED.0;
-const LAUNCH_FAILED: u32 = u32::MAX;
+pub(crate) const CANCELLED: u32 = ERROR_CANCELLED.0;
+pub(crate) const LAUNCH_FAILED: u32 = u32::MAX;
 
 // Layout, in 96-DPI pixels.
 const WIDTH: i32 = 860;
@@ -179,7 +179,7 @@ impl SaveError {
 /// How a status message is coloured: kept as a role, not a colour, so a theme change
 /// repaints it correctly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tone {
+pub(crate) enum Tone {
     Ok,
     Quiet,
     Warn,
@@ -187,7 +187,7 @@ enum Tone {
 }
 
 impl Tone {
-    fn color(self, t: &crate::theme::Theme) -> COLORREF {
+    pub(crate) fn color(self, t: &crate::theme::Theme) -> COLORREF {
         match self {
             Tone::Ok => t.accent,
             Tone::Quiet => t.subtle,
@@ -198,7 +198,7 @@ impl Tone {
 }
 
 /// Amber for warnings: bright on the dark theme, dark enough to read on the light one.
-fn warn_color(t: &crate::theme::Theme) -> COLORREF {
+pub(crate) fn warn_color(t: &crate::theme::Theme) -> COLORREF {
     if t.dark {
         rgb(0xFF, 0xC8, 0x57)
     } else {
@@ -270,7 +270,7 @@ pub fn save_from_temp(arg: &str) -> i32 {
     }
 }
 
-fn is_elevated() -> bool {
+pub(crate) fn is_elevated() -> bool {
     unsafe {
         let mut token = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
@@ -306,14 +306,14 @@ fn write_temp(bytes: &[u8]) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// Runs `rusttoys.exe --hosts-save <temp>` elevated (UAC prompt) and waits for it.
+/// Runs `rusttoys.exe <flag> <temp>` elevated (UAC prompt) and waits for it.
 /// Returns its exit code, [`CANCELLED`] or [`LAUNCH_FAILED`]. Blocks: worker thread only.
-fn run_elevated_helper(owner: isize, temp: &Path) -> u32 {
+pub(crate) fn run_elevated_helper(owner: isize, flag: &str, temp: &Path) -> u32 {
     let Ok(exe) = std::env::current_exe() else {
         return LAUNCH_FAILED;
     };
     let exe = wide(&exe.display().to_string());
-    let params = wide(&format!("--hosts-save \"{}\"", temp.display()));
+    let params = wide(&format!("{flag} \"{}\"", temp.display()));
     unsafe {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
         let mut info = SHELLEXECUTEINFOW {
@@ -352,14 +352,14 @@ fn run_elevated_helper(owner: isize, temp: &Path) -> u32 {
 
 /// A one-line text box: the text and a caret (byte index on a char boundary).
 #[derive(Clone, Debug, Default)]
-struct TextField {
-    text: String,
-    caret: usize,
+pub(crate) struct TextField {
+    pub(crate) text: String,
+    pub(crate) caret: usize,
     surrogate: Option<u16>,
 }
 
 impl TextField {
-    fn with(text: &str) -> Self {
+    pub(crate) fn with(text: &str) -> Self {
         Self {
             text: text.to_string(),
             caret: text.len(),
@@ -367,7 +367,7 @@ impl TextField {
         }
     }
 
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }
 
@@ -386,7 +386,7 @@ impl TextField {
     }
 
     /// Inserts `s` at the caret, without control characters (a pasted line break ends it).
-    fn insert(&mut self, s: &str) {
+    pub(crate) fn insert(&mut self, s: &str) {
         let clean: String = s
             .split(['\r', '\n'])
             .next()
@@ -400,7 +400,7 @@ impl TextField {
     }
 
     /// A `WM_CHAR` code unit. Returns whether the text changed.
-    fn type_unit(&mut self, unit: u16) -> bool {
+    pub(crate) fn type_unit(&mut self, unit: u16) -> bool {
         match unit {
             0x08 => {
                 let p = self.prev();
@@ -437,7 +437,7 @@ impl TextField {
     }
 
     /// Caret keys and `Delete`. Returns whether the key was used.
-    fn key(&mut self, vk: VIRTUAL_KEY) -> bool {
+    pub(crate) fn key(&mut self, vk: VIRTUAL_KEY) -> bool {
         match vk {
             VK_LEFT => self.caret = self.prev(),
             VK_RIGHT => self.caret = self.next(),
@@ -939,7 +939,7 @@ impl Window {
         self.message = None;
         let hwnd = self.hwnd.0 as isize;
         std::thread::spawn(move || {
-            let code = run_elevated_helper(hwnd, &temp);
+            let code = run_elevated_helper(hwnd, "--hosts-save", &temp);
             let _ = std::fs::remove_file(&temp);
             unsafe {
                 // Fails harmlessly if the window was closed meanwhile.
@@ -1895,16 +1895,16 @@ impl Window {
 }
 
 /// First byte of `field` to draw so the caret stays inside `width` pixels.
-fn view_start(dc: HDC, font: HFONT, field: &TextField, width: i32) -> usize {
+pub(crate) fn view_start(dc: HDC, font: HFONT, field: &TextField, width: i32) -> usize {
     let before = &field.text[..field.caret];
     if text_width(dc, font, before) <= width {
         return 0;
     }
-    before
-        .char_indices()
-        .map(|(i, _)| i)
-        .find(|&i| text_width(dc, font, &before[i..]) <= width)
-        .unwrap_or(field.caret)
+    // The width of `before[i..]` shrinks as `i` grows: a binary search for the first start
+    // that fits keeps long values (a 30,000-character variable) quick to draw.
+    let starts: Vec<usize> = before.char_indices().map(|(i, _)| i).collect();
+    let fits = starts.partition_point(|&i| text_width(dc, font, &before[i..]) > width);
+    starts.get(fits).copied().unwrap_or(field.caret)
 }
 
 impl Drop for Window {
