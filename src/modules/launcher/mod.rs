@@ -4,6 +4,7 @@
 //! no animation loop, so a hidden launcher costs nothing but its memory.
 
 mod calc;
+mod files;
 mod index;
 pub(crate) mod matcher;
 mod units;
@@ -11,6 +12,7 @@ mod web;
 pub(crate) mod windows;
 
 use std::collections::HashMap;
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use ::windows::core::{w, Interface, PCWSTR};
@@ -27,6 +29,7 @@ use ::windows::Win32::Graphics::Gdi::{
     DT_SINGLELINE, DT_TOP, DT_VCENTER, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC, HFONT, MONITORINFO,
     MONITOR_DEFAULTTONEAREST, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
+use ::windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES};
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use ::windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -34,15 +37,18 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_UP,
 };
 use ::windows::Win32::UI::Shell::{
-    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, ShellExecuteW, SIIGBF_ICONONLY,
+    ILCreateFromPathW, ILFree, IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName,
+    SHGetFileInfoW, SHOpenFolderAndSelectItems, ShellExecuteW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+    SHGFI_USEFILEATTRIBUTES, SIIGBF_ICONONLY,
 };
 use ::windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, CREATESTRUCTW, CS_DROPSHADOW, GWLP_USERDATA, HWND_TOPMOST,
-    IDC_ARROW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, WM_ACTIVATE,
-    WM_APP, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DrawIconEx, GetClientRect, GetCursorPos,
+    GetForegroundWindow, GetWindowLongPtrW, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
+    RegisterClassExW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    CREATESTRUCTW, CS_DROPSHADOW, DI_NORMAL, GWLP_USERDATA, HICON, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNORMAL, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE,
+    WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::util::{clipboard_text, scale, set_clipboard_text, utf16, wide};
@@ -51,6 +57,12 @@ use windows::OpenWindow;
 
 const CLASS: PCWSTR = w!("RustToysLauncher");
 const WM_APP_INDEXED: u32 = WM_APP + 10;
+const WM_APP_FILES: u32 = WM_APP + 11;
+/// One-shot timer: a file search starts once typing pauses for `FILE_DEBOUNCE_MS`.
+const TIMER_FILES: usize = 1;
+const FILE_DEBOUNCE_MS: u32 = 150;
+/// Indexing Options in Control Panel.
+const INDEXING_OPTIONS: &str = "shell:::{87D66A43-7B11-4A28-9811-C86EE395ACF7}";
 /// The catalogue is rebuilt in the background when the launcher opens after this long.
 const REINDEX_AFTER: Duration = Duration::from_secs(600);
 const MAX_RESULTS: usize = 50;
@@ -69,9 +81,17 @@ const GLYPH_SHELL: char = '\u{E756}';
 const GLYPH_APP: char = '\u{ECAA}';
 const GLYPH_WINDOW: char = '\u{E8A7}';
 const GLYPH_WEB: char = '\u{E774}'; // Globe
+const GLYPH_FILE: char = '\u{E8A5}'; // Document
+const GLYPH_INFO: char = '\u{E946}';
 
 #[derive(Clone)]
 enum Action {
+    /// An indexed file or folder: `Enter` opens it, `Ctrl+Enter` shows it in its folder.
+    File(String),
+    /// Anything the shell can open (a Control Panel page, a program name).
+    Open(String),
+    /// An informational row.
+    Nothing,
     /// Index into `Launcher::apps`.
     App(usize),
     /// Index into `Launcher::windows`.
@@ -155,6 +175,16 @@ pub struct Launcher {
     fonts: Fonts,
     /// Icons by app id; `None` remembers a failed lookup.
     icons: HashMap<String, Option<HBITMAP>>,
+    /// File icons by extension (or by path for `.exe`, `.lnk`, folders…).
+    file_icons: HashMap<String, Option<HICON>>,
+    /// The file search worker, started by the first `/` query.
+    file_worker: Option<Sender<(u64, String)>>,
+    /// Bumped for every new file query; replies for older ones are dropped.
+    file_generation: u64,
+    /// The file query waiting for the debounce timer or for its reply.
+    file_pending: String,
+    /// The last reply: its query and what the index answered.
+    file_results: Option<(String, files::Outcome)>,
 }
 
 impl Launcher {
@@ -190,6 +220,11 @@ impl Launcher {
                 dpi: 96,
                 fonts: Fonts::new(96),
                 icons: HashMap::new(),
+                file_icons: HashMap::new(),
+                file_worker: None,
+                file_generation: 0,
+                file_pending: String::new(),
+                file_results: None,
             });
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -336,9 +371,15 @@ impl Launcher {
 
     /// Recomputes the result list for the current query and resizes the window.
     fn refresh(&mut self, resize: bool) {
+        if files::parse(&self.query).is_none() && !self.file_pending.is_empty() {
+            self.cancel_file_search(); // left file search before its reply came
+        }
         self.items.clear();
         let q = self.query.trim();
-        if let Some(cmd) = q.strip_prefix('>') {
+        if let Some(fq) = files::parse(q) {
+            let fq = fq.to_string();
+            self.file_rows(&fq);
+        } else if let Some(cmd) = q.strip_prefix('>') {
             let cmd = cmd.trim();
             if !cmd.is_empty() {
                 self.items.push(Item {
@@ -441,6 +482,127 @@ impl Launcher {
         }
     }
 
+    /// Rows for a `/` file search: the answer for `fq` if there is one, otherwise the
+    /// previous answer (or a "searching" row) while the new search is scheduled.
+    fn file_rows(&mut self, fq: &str) {
+        if fq.is_empty() {
+            self.cancel_file_search();
+            self.items.push(Item {
+                title: "Search files and folders by name".into(),
+                subtitle:
+                    "Windows Search index · Enter opens · Ctrl+Enter shows in folder · Ctrl+C copies the path"
+                        .into(),
+                action: Action::Nothing,
+                glyph: GLYPH_FILE,
+            });
+            return;
+        }
+        let results = self.file_results.take();
+        match &results {
+            Some((q, outcome)) if q == fq => {
+                self.cancel_file_search();
+                match outcome {
+                    files::Outcome::Hits(hits) if hits.is_empty() => self.items.push(Item {
+                        title: format!("No indexed files match \u{201C}{fq}\u{201D}"),
+                        subtitle: "Only indexed locations are searched · Enter opens Indexing Options".into(),
+                        action: Action::Open(INDEXING_OPTIONS.into()),
+                        glyph: GLYPH_INFO,
+                    }),
+                    files::Outcome::Hits(hits) => self.items.extend(hits.iter().map(file_item)),
+                    files::Outcome::Unavailable => self.items.push(Item {
+                        title: "Windows Search is not available".into(),
+                        subtitle: "The Windows Search service (WSearch) is stopped or disabled · Enter opens Services"
+                            .into(),
+                        action: Action::Open("services.msc".into()),
+                        glyph: GLYPH_INFO,
+                    }),
+                }
+            }
+            previous => {
+                if self.file_pending != fq {
+                    self.file_pending = fq.to_string();
+                    self.file_generation += 1;
+                    unsafe {
+                        SetTimer(Some(self.hwnd), TIMER_FILES, FILE_DEBOUNCE_MS, None);
+                    }
+                }
+                // The last answer stays up while typing, so the list does not flicker.
+                match previous {
+                    Some((_, files::Outcome::Hits(hits))) if !hits.is_empty() => {
+                        self.items.extend(hits.iter().map(file_item))
+                    }
+                    _ => self.items.push(Item {
+                        title: format!("Searching files for \u{201C}{fq}\u{201D}\u{2026}"),
+                        subtitle: "Windows Search index".into(),
+                        action: Action::Nothing,
+                        glyph: GLYPH_FILE,
+                    }),
+                }
+            }
+        }
+        self.file_results = results;
+    }
+
+    /// Forgets the file query in flight: its timer stops and its reply will be ignored.
+    fn cancel_file_search(&mut self) {
+        self.file_generation += 1;
+        self.file_pending.clear();
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_FILES);
+        }
+    }
+
+    /// The debounce timer fired: hand the pending query to the worker.
+    fn start_file_search(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_FILES);
+        }
+        if self.file_pending.is_empty() {
+            return;
+        }
+        let hwnd = self.hwnd;
+        let worker = self
+            .file_worker
+            .get_or_insert_with(|| files::start_worker(hwnd, WM_APP_FILES));
+        if worker
+            .send((self.file_generation, self.file_pending.clone()))
+            .is_err()
+        {
+            // The worker is gone; start a new one for this query.
+            let worker = files::start_worker(hwnd, WM_APP_FILES);
+            let _ = worker.send((self.file_generation, self.file_pending.clone()));
+            self.file_worker = Some(worker);
+        }
+    }
+
+    fn on_files(&mut self, reply: files::Reply) {
+        if reply.generation != self.file_generation {
+            return; // stale: the query changed since
+        }
+        self.file_pending.clear();
+        self.file_results = Some((reply.query, reply.outcome));
+        if unsafe { IsWindowVisible(self.hwnd).as_bool() } {
+            self.refresh(true);
+        }
+    }
+
+    fn file_icon_for(&mut self, path: &str) -> Option<HICON> {
+        let (key, by_type) = file_icon_key(path);
+        if let Some(i) = self.file_icons.get(&key) {
+            return *i;
+        }
+        let icon = unsafe { file_icon(path, by_type) };
+        self.file_icons.insert(key, icon);
+        icon
+    }
+
+    fn selected_file(&self) -> Option<String> {
+        match self.items.get(self.selected).map(|i| &i.action) {
+            Some(Action::File(path)) => Some(path.clone()),
+            _ => None,
+        }
+    }
+
     fn app_item(&self, i: usize) -> Item {
         Item {
             title: self.apps[i].name.clone(),
@@ -495,6 +657,9 @@ impl Launcher {
         let Some(action) = self.items.get(idx).map(|i| i.action.clone()) else {
             return;
         };
+        if matches!(action, Action::Nothing) {
+            return;
+        }
         let verb = if elevated { w!("runas") } else { w!("open") };
         self.hide();
         unsafe {
@@ -524,6 +689,22 @@ impl Launcher {
                     let url = wide(&url);
                     ShellExecuteW(None, w!("open"), PCWSTR(url.as_ptr()), None, None, SW_SHOWNORMAL);
                 }
+                Action::File(path) => {
+                    let path = wide(&path);
+                    ShellExecuteW(None, verb, PCWSTR(path.as_ptr()), None, None, SW_SHOWNORMAL);
+                }
+                Action::Open(target) => {
+                    let target = wide(&target);
+                    ShellExecuteW(
+                        None,
+                        w!("open"),
+                        PCWSTR(target.as_ptr()),
+                        None,
+                        None,
+                        SW_SHOWNORMAL,
+                    );
+                }
+                Action::Nothing => {}
             }
         }
     }
@@ -577,7 +758,21 @@ impl Launcher {
             VK_UP => self.move_selection(-1),
             VK_NEXT => self.move_selection(page),
             VK_PRIOR => self.move_selection(-page),
+            VK_RETURN if ctrl && !shift && self.selected_file().is_some() => {
+                // Ctrl+Enter on a file: open its folder with the file selected.
+                if let Some(path) = self.selected_file() {
+                    self.hide();
+                    unsafe { reveal(&path) };
+                }
+            }
             VK_RETURN => self.activate(self.selected, ctrl && shift),
+            VIRTUAL_KEY(0x43) if ctrl => {
+                // Ctrl+C on a file copies its path.
+                if let Some(path) = self.selected_file() {
+                    set_clipboard_text(self.hwnd, &path);
+                    self.hide();
+                }
+            }
             VIRTUAL_KEY(0x56) if ctrl => {
                 // Ctrl+V: paste the first line of the clipboard.
                 if let Some(text) = clipboard_text(self.hwnd) {
@@ -636,7 +831,7 @@ impl Launcher {
                     dc,
                     self.fonts.query,
                     t.subtle,
-                    "Search apps and windows, calculate 2+2, run > command",
+                    "Search apps and windows, / files, calculate 2+2, run > command",
                     RECT {
                         left: text_left,
                         top: 0,
@@ -722,6 +917,17 @@ impl Launcher {
                 }
                 let icon_x = row.left + self.s(14);
                 let icon_y = top + (row_h - self.s(ICON)) / 2;
+                let file_icon = match &self.items[idx].action {
+                    Action::File(path) => {
+                        let path = path.clone();
+                        self.file_icon_for(&path)
+                    }
+                    _ => None,
+                };
+                if let Some(icon) = file_icon {
+                    let size = self.s(ICON);
+                    let _ = DrawIconEx(dc, icon_x, icon_y, icon, size, size, 0, None, DI_NORMAL);
+                }
                 let app_id = match self.items[idx].action {
                     Action::App(i) => Some(format!("shell:AppsFolder\\{}", self.apps[i].id)),
                     Action::Window(i) if !self.windows[i].image.is_empty() => {
@@ -730,6 +936,7 @@ impl Launcher {
                     _ => None,
                 };
                 match app_id.and_then(|id| self.icon_for(&id)) {
+                    _ if file_icon.is_some() => {}
                     Some(icon) => draw_bitmap(dc, icon, icon_x, icon_y, self.s(ICON)),
                     None => draw_text(
                         dc,
@@ -844,6 +1051,8 @@ impl Launcher {
                 self.refresh(true);
             }
             WM_APP_INDEXED => self.on_indexed(*unsafe { Box::from_raw(lp.0 as *mut Vec<AppEntry>) }),
+            WM_APP_FILES => self.on_files(*unsafe { Box::from_raw(lp.0 as *mut files::Reply) }),
+            WM_TIMER if wp.0 == TIMER_FILES => self.start_file_search(),
             _ => return None,
         }
         Some(LRESULT(0))
@@ -863,6 +1072,85 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
     }
     DefWindowProcW(hwnd, msg, wp, lp)
+}
+
+/// A result row for an indexed file: its name, then folder, date and size.
+fn file_item(hit: &files::FileHit) -> Item {
+    let mut subtitle = files::shorten(files::parent(&hit.path), files::FOLDER_CHARS);
+    let modified = files::format_modified(hit.modified);
+    if !modified.is_empty() {
+        subtitle.push_str(" \u{B7} ");
+        subtitle.push_str(&modified);
+    }
+    if let Some(size) = hit.size {
+        subtitle.push_str(" \u{B7} ");
+        subtitle.push_str(&files::format_size(size));
+    }
+    Item {
+        title: hit.name.clone(),
+        subtitle,
+        action: Action::File(hit.path.clone()),
+        glyph: GLYPH_FILE,
+    }
+}
+
+/// Cache key for a file's icon and whether the type alone decides it. Programs,
+/// shortcuts, icons and extensionless items (folders) have icons of their own; every
+/// other file looks like the rest of its type, looked up without touching the disk.
+fn file_icon_key(path: &str) -> (String, bool) {
+    let name = path.rsplit('\\').next().unwrap_or(path);
+    let ext = match name.rfind('.') {
+        Some(i) if i > 0 => name[i + 1..].to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    match ext.as_str() {
+        "" | "exe" | "lnk" | "ico" | "url" | "msc" | "cpl" | "scr" | "appref-ms" => {
+            (path.to_lowercase(), false)
+        }
+        _ => (format!(".{ext}"), true),
+    }
+}
+
+unsafe fn file_icon(path: &str, by_type: bool) -> Option<HICON> {
+    let w = wide(path);
+    let mut info = SHFILEINFOW::default();
+    let (attributes, mut flags) = (FILE_FLAGS_AND_ATTRIBUTES::default(), SHGFI_ICON | SHGFI_LARGEICON);
+    let attributes = if by_type {
+        flags |= SHGFI_USEFILEATTRIBUTES;
+        FILE_ATTRIBUTE_NORMAL
+    } else {
+        attributes
+    };
+    let ok = SHGetFileInfoW(
+        PCWSTR(w.as_ptr()),
+        attributes,
+        Some(&mut info),
+        size_of::<SHFILEINFOW>() as u32,
+        flags,
+    );
+    (ok != 0 && !info.hIcon.is_invalid()).then_some(info.hIcon)
+}
+
+/// Opens the folder holding `path` in Explorer with the item selected.
+unsafe fn reveal(path: &str) {
+    let w = wide(path);
+    let pidl = ILCreateFromPathW(PCWSTR(w.as_ptr()));
+    if pidl.is_null() {
+        // Not resolvable as a shell item (gone since it was indexed): open what is left.
+        let folder = wide(files::parent(path));
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(folder.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+        return;
+    }
+    // With no child items, the folder pidl is the item itself, selected in its parent.
+    let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
+    ILFree(Some(pidl));
 }
 
 /// Icon of a shell item: `shell:AppsFolder\<app id>` or the path of an executable.
@@ -958,6 +1246,11 @@ impl Drop for Launcher {
                 let _ = DeleteObject(bmp.into());
             }
         }
+        for icon in self.file_icons.drain().filter_map(|(_, i)| i) {
+            unsafe {
+                let _ = DestroyIcon(icon);
+            }
+        }
     }
 }
 
@@ -976,7 +1269,7 @@ impl crate::modules::Module for LauncherModule {
         "Launcher"
     }
     fn description(&self) -> &'static str {
-        "Open apps, switch to an open window (also with <), calculate, run commands with >, search the web with ?"
+        "Open apps, switch to an open window (also with <), find files with /, calculate, run commands with >, search the web with ?"
     }
     fn glyph(&self) -> char {
         GLYPH_SEARCH

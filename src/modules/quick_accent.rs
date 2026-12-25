@@ -8,6 +8,10 @@
 //! the character they type on the foreground window's layout, not by their position, so
 //! `$` (`Shift+4`) or `?` work on US and Italian keyboards alike.
 //!
+//! `quick_accent.activation` picks what opens the strip: `Space` (the default), the
+//! `Left`/`Right` arrows (`Right` starts on the first choice, `Left` on the last; `Space`
+//! then types a normal space), or both.
+//!
 //! The strip only opens when the letter has been held for a moment
 //! (`quick_accent.delay_ms`), so fast typing ("la casa") never triggers it. While the
 //! module is on, a held letter does not auto-repeat.
@@ -128,6 +132,36 @@ fn choices(key: char, upper: bool, order: &str) -> Vec<char> {
         .collect()
 }
 
+/// What opens the strip while a letter is held (`quick_accent.activation`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Activation {
+    /// `Space` opens and moves; the arrows only move an open strip.
+    #[default]
+    Space,
+    /// `Left`/`Right` open and move; `Space` types a space.
+    LeftRight,
+    /// Either.
+    Both,
+}
+
+impl Activation {
+    fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "left_right" | "arrows" => Self::LeftRight,
+            "both" => Self::Both,
+            _ => Self::Space,
+        }
+    }
+
+    fn space(self) -> bool {
+        self != Self::LeftRight
+    }
+
+    fn arrows(self) -> bool {
+        self != Self::Space
+    }
+}
+
 /// Modifier state when a key event arrives.
 #[derive(Clone, Copy, Default)]
 struct Mods {
@@ -164,6 +198,7 @@ struct Held {
 #[derive(Default)]
 struct Machine {
     delay_ms: u32,
+    activation: Activation,
     /// Letters to put first, from [`language_order`].
     order: &'static str,
     held: Option<Held>,
@@ -223,24 +258,16 @@ impl Machine {
                 let hide = self.reset();
                 (false, if effect == Effect::None { hide } else { effect })
             }
-            (keys::VK_SPACE, true) => {
-                let Some(held) = self.held.filter(|_| !self.cancelled) else {
-                    return (false, Effect::None);
-                };
-                if !self.open && e.time.wrapping_sub(held.since) < self.delay_ms {
-                    return (false, Effect::None); // typing fast, not choosing
-                }
-                self.space_down = true;
-                if self.open {
-                    let back = mods.shift && !held.shifted;
+            (keys::VK_SPACE, true) if self.activation.space() && self.choosing() => {
+                let (swallow, effect) = if self.open {
+                    let back = mods.shift && !self.held.is_some_and(|h| h.shifted);
                     (true, self.advance(if back { -1 } else { 1 }))
                 } else {
-                    let list = choices(held.key, held.upper, self.order);
-                    self.open = true;
-                    self.index = 0;
-                    self.count = list.len();
-                    (true, Effect::Show(list, 0))
-                }
+                    self.open_strip(e, false)
+                };
+                // The release of a swallowed press goes too.
+                self.space_down = swallow;
+                (swallow, effect)
             }
             (keys::VK_SPACE, false) if self.space_down => {
                 self.space_down = false;
@@ -248,6 +275,9 @@ impl Machine {
             }
             (keys::VK_LEFT, true) if self.open => (true, self.advance(-1)),
             (keys::VK_RIGHT, true) if self.open => (true, self.advance(1)),
+            (keys::VK_LEFT | keys::VK_RIGHT, true) if self.activation.arrows() && self.choosing() => {
+                self.open_strip(e, e.vk == keys::VK_LEFT)
+            }
             (keys::VK_ESCAPE, true) if self.open => {
                 self.open = false;
                 self.cancelled = true;
@@ -258,6 +288,27 @@ impl Machine {
             // Any other key: the user moved on.
             _ => (false, self.reset()),
         }
+    }
+
+    /// A key is held and `Esc` has not been pressed: an activation key may choose.
+    fn choosing(&self) -> bool {
+        self.held.is_some() && !self.cancelled
+    }
+
+    /// Opens the strip for the held key, on its last choice if `last` (`Left`). Before
+    /// `delay_ms` the activation key is just typing: it goes through and ends the hold.
+    fn open_strip(&mut self, e: KeyEvent, last: bool) -> (bool, Effect) {
+        let Some(held) = self.held else {
+            return (false, Effect::None);
+        };
+        if e.time.wrapping_sub(held.since) < self.delay_ms {
+            return (false, self.reset()); // typing fast, not choosing
+        }
+        let list = choices(held.key, held.upper, self.order);
+        self.open = true;
+        self.count = list.len();
+        self.index = if last { self.count.saturating_sub(1) } else { 0 };
+        (true, Effect::Show(list, self.index))
     }
 
     fn advance(&mut self, by: i32) -> Effect {
@@ -293,7 +344,7 @@ impl Module for QuickAccent {
         "Quick Accent"
     }
     fn description(&self) -> &'static str {
-        "Hold a letter and tap Space to type à é ñ ö ß, or a symbol key for – « € …"
+        "Hold a letter and tap Space (or an arrow) to type à é ñ ö ß, or a symbol key for – « € …"
     }
     fn glyph(&self) -> char {
         '\u{E8D2}' // Font
@@ -304,6 +355,7 @@ impl Module for QuickAccent {
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("quick_accent.delay_ms", 250);
         cfg.set_default("quick_accent.language", "it");
+        cfg.set_default("quick_accent.activation", "space");
     }
     fn options(&self) -> &'static [crate::modules::OptionSpec] {
         use crate::modules::OptionSpec as O;
@@ -329,20 +381,31 @@ impl Module for QuickAccent {
                     ("all", "All (default order)"),
                 ],
             ),
+            O::choice(
+                "activation",
+                "Activation key",
+                "What opens the strip while a letter is held",
+                &[
+                    ("space", "Space"),
+                    ("left_right", "Left / Right arrows"),
+                    ("both", "Space or arrows"),
+                ],
+            ),
         ];
         OPTIONS
     }
     fn enable(&mut self, cfg: &Config) {
         let delay_ms = cfg.usize("quick_accent.delay_ms", 250).min(2000) as u32;
         let order = language_order(&cfg.str("quick_accent.language", "it").to_ascii_lowercase());
-        self.hook = HookThread::start(on_key, move || setup(delay_ms, order), teardown);
+        let activation = Activation::parse(&cfg.str("quick_accent.activation", "space"));
+        self.hook = HookThread::start(on_key, move || setup(delay_ms, activation, order), teardown);
     }
     fn disable(&mut self) {
         self.hook = None;
     }
 }
 
-fn setup(delay_ms: u32, order: &'static str) {
+fn setup(delay_ms: u32, activation: Activation, order: &'static str) {
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let wc = WNDCLASSEXW {
@@ -372,6 +435,7 @@ fn setup(delay_ms: u32, order: &'static str) {
         *STATE.lock().unwrap() = Some(State {
             machine: Machine {
                 delay_ms,
+                activation,
                 order,
                 ..Default::default()
             },
@@ -745,6 +809,185 @@ mod tests {
             step(&mut m, ev(keys::VK_SPACE, true, 1400), ctrl),
             (false, Effect::None)
         );
+    }
+
+    fn machine_with(activation: Activation) -> Machine {
+        Machine {
+            activation,
+            ..machine()
+        }
+    }
+
+    #[test]
+    fn activation_option_values() {
+        assert_eq!(Activation::parse("space"), Activation::Space);
+        assert_eq!(Activation::parse("Left_Right"), Activation::LeftRight);
+        assert_eq!(Activation::parse(" both "), Activation::Both);
+        assert_eq!(Activation::parse("nonsense"), Activation::Space, "falls back");
+        assert_eq!(Activation::default(), Activation::Space);
+    }
+
+    #[test]
+    fn space_mode_arrows_do_not_open() {
+        let mut m = machine_with(Activation::Space);
+        let no = Mods::default();
+        step(&mut m, ev(E, true, 0), no);
+        assert_eq!(
+            step(&mut m, ev(keys::VK_RIGHT, true, 400), no),
+            (false, Effect::None),
+            "the arrow moves the caret"
+        );
+        assert!(m.held.is_none(), "and ends the hold");
+        assert_eq!(step(&mut m, ev(E, false, 500), no), (false, Effect::None));
+    }
+
+    #[test]
+    fn left_right_mode_opens_with_the_arrows() {
+        let mut m = machine_with(Activation::LeftRight);
+        let no = Mods::default();
+        let all = choices('e', false, "");
+        let last = all.len() - 1;
+        step(&mut m, ev(E, true, 0), no);
+        assert_eq!(
+            step(&mut m, ev(keys::VK_RIGHT, true, 400), no),
+            (true, Effect::Show(all.clone(), 0)),
+            "Right starts on the first choice"
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_RIGHT, false, 420), no),
+            (false, Effect::None)
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_RIGHT, true, 450), no),
+            (true, Effect::Select(1))
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_LEFT, true, 500), no),
+            (true, Effect::Select(0))
+        );
+        assert_eq!(step(&mut m, ev(E, false, 600), no), (false, Effect::Commit('è')));
+
+        // Left opens on the last choice.
+        step(&mut m, ev(E, true, 1000), no);
+        assert_eq!(
+            step(&mut m, ev(keys::VK_LEFT, true, 1400), no),
+            (true, Effect::Show(all.clone(), last))
+        );
+        assert_eq!(step(&mut m, ev(E, false, 1500), no), (false, Effect::Commit('€')));
+    }
+
+    #[test]
+    fn left_right_mode_space_types_a_space() {
+        let mut m = machine_with(Activation::LeftRight);
+        let no = Mods::default();
+        step(&mut m, ev(E, true, 0), no);
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, true, 400), no),
+            (false, Effect::None),
+            "a held letter and Space: just a space"
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, false, 450), no),
+            (false, Effect::None)
+        );
+        assert_eq!(
+            step(&mut m, ev(E, false, 500), no),
+            (false, Effect::None),
+            "nothing replaced"
+        );
+
+        // With the strip open, Space closes it and is typed: the letter stays.
+        step(&mut m, ev(E, true, 1000), no);
+        step(&mut m, ev(keys::VK_RIGHT, true, 1400), no);
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, true, 1450), no),
+            (false, Effect::Hide)
+        );
+        assert_eq!(step(&mut m, ev(E, false, 1500), no), (false, Effect::None));
+    }
+
+    #[test]
+    fn left_right_mode_respects_the_delay() {
+        let mut m = machine_with(Activation::LeftRight);
+        let no = Mods::default();
+        step(&mut m, ev(E, true, 0), no);
+        assert_eq!(
+            step(&mut m, ev(E, true, 30), no),
+            (true, Effect::None),
+            "no auto-repeat"
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_LEFT, true, 100), no),
+            (false, Effect::None),
+            "an arrow right after the letter moves the caret"
+        );
+        assert!(m.held.is_none());
+        assert_eq!(
+            step(&mut m, ev(keys::VK_LEFT, true, 400), no),
+            (false, Effect::None),
+            "and the hold is over"
+        );
+        assert_eq!(step(&mut m, ev(E, false, 500), no), (false, Effect::None));
+    }
+
+    #[test]
+    fn both_mode_takes_either_key() {
+        let no = Mods::default();
+        let mut m = machine_with(Activation::Both);
+        step(&mut m, ev(E, true, 0), no);
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, true, 400), no),
+            (true, Effect::Show(choices('e', false, ""), 0))
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_RIGHT, true, 450), no),
+            (true, Effect::Select(1))
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, false, 460), no),
+            (true, Effect::None),
+            "the swallowed Space's release goes too"
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, true, 500), no),
+            (true, Effect::Select(2))
+        );
+        assert_eq!(step(&mut m, ev(E, false, 600), no), (false, Effect::Commit('ê')));
+
+        step(&mut m, ev(E, true, 1000), no);
+        assert_eq!(
+            step(&mut m, ev(keys::VK_LEFT, true, 1400), no).0,
+            true,
+            "or an arrow"
+        );
+        assert!(m.open);
+
+        // Fast typing stays fast in this mode too.
+        let mut m = machine_with(Activation::Both);
+        step(&mut m, ev(E, true, 0), no);
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, true, 60), no),
+            (false, Effect::None)
+        );
+        assert_eq!(step(&mut m, ev(E, false, 90), no), (false, Effect::None));
+    }
+
+    #[test]
+    fn escape_then_arrow_keeps_the_letter() {
+        let mut m = machine_with(Activation::LeftRight);
+        let no = Mods::default();
+        step(&mut m, ev(E, true, 0), no);
+        step(&mut m, ev(keys::VK_RIGHT, true, 400), no);
+        assert_eq!(
+            step(&mut m, ev(keys::VK_ESCAPE, true, 450), no),
+            (true, Effect::Hide)
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_RIGHT, true, 500), no),
+            (false, Effect::None),
+            "cancelled: the arrow is an arrow again"
+        );
+        assert_eq!(step(&mut m, ev(E, false, 600), no), (false, Effect::None));
     }
 
     #[test]

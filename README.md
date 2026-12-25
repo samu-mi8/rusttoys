@@ -17,7 +17,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 
 | Module | Default hotkey | What it does |
 |---|---|---|
-| **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator and unit conversion, `> command` runner, `? web search` |
+| **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, `/ files` through the Windows Search index, inline calculator and unit conversion, `> command` runner, `? web search` |
 | **Window Walker** | `Win+Ctrl+W` | `Alt+Tab` with search: type part of a title or program name, `Enter` switches, `Ctrl+W` closes the window |
 | **Always On Top** | `Win+Ctrl+T` | Pins the active window above all others and outlines it; press again to unpin |
 | **Window Layouts** | `Win+Ctrl+Alt+Z` | Drag a window with `Shift` held to snap it into a zone of its monitor's layout; the hotkey picks the layout |
@@ -28,7 +28,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
 | **Clipboard History** | `Win+Alt+V` | Remembers the texts and images you copied, with pins, and pastes any of them again |
 | **Text Snippets** | — | Type an abbreviation (`;mail`) and it becomes a longer text, in any app *(off by default)* |
-| **Quick Accent** | — | Hold a letter and tap `Space` to pick `è é ê ë…`, or a symbol key for `– « € …` *(off by default)* |
+| **Quick Accent** | — | Hold a letter and tap `Space` (or `Left`/`Right`, configurable) to pick `è é ê ë…`, or a symbol key for `– « € …` *(off by default)* |
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
 | **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue), optionally with a spotlight on the cursor |
 | **Mouse Jump** | `Win+Shift+D` | A small live picture of all your monitors: click a spot and the cursor jumps there; hovering names the window |
@@ -102,6 +102,17 @@ honest measure.
   `KiB MiB GiB TiB` binary, `bit kbit Mbit Gbit`). Results have 6 significant digits.
 - Web search: `? query` shows a row that opens the default browser on `launcher.search_url`
   (DuckDuckGo by default; `{query}` marks where the encoded search goes).
+- Files: `/ report` (the space is optional) searches file and folder names in the Windows
+  Search index, the one Explorer and Start use, so only indexed locations are found (add
+  folders in Indexing Options). Words match as prefixes (`/ ann rep` finds `Annual
+  report.docx`); exact and prefix name matches come first, then the index's own ranking,
+  up to 20 rows with the file's icon, folder, date and size. The search starts 150 ms after
+  typing pauses and runs on a worker thread, so app search is never slowed down; until the
+  answer comes the previous rows stay. `Enter` opens the file, `Ctrl+Enter` opens its folder
+  with the file selected, `Ctrl+C` copies its path, `Ctrl+Shift+Enter` opens it as
+  administrator. If the Windows Search service is stopped or disabled, one row says so and
+  `Enter` opens Services. The query goes through `ISearchQueryHelper`, which writes the SQL
+  for the Search OLE DB provider, so what is typed is never pasted into SQL.
 - Keys: `↑ ↓ PgUp PgDn`, `Enter` opens, `Ctrl+Shift+Enter` as administrator, `Esc` clears
   then hides, `Ctrl+Backspace` deletes a word, `Ctrl+V` pastes.
 
@@ -450,9 +461,18 @@ Hold a letter and tap `Space`: a strip of accented letters appears above the tex
 move either way); releasing the letter types the chosen one in place of the letter. `Esc`
 keeps the plain letter. `Shift` or `Caps Lock` give capitals (`É`).
 
+`quick_accent.activation` chooses the key that opens the strip:
+
+- `space` (default): as above; the arrows only move a strip that is already open.
+- `left_right`: like PowerToys, `Right` opens the strip on the first choice and `Left` on
+  the last, then both move; `Space` always types a normal space (and closes an open strip,
+  keeping the plain letter).
+- `both`: either key opens it.
+
 The strip opens only once the letter has been held for `quick_accent.delay_ms` (250 ms),
-so typing fast ("la casa") never triggers it. While the module is on, a held letter does
-not auto-repeat. Letters: `a c d e g i l n o r s t u x y z`. Off by default.
+so typing fast ("la casa") never triggers it: an activation key pressed sooner is typed
+as usual. While the module is on, a held letter does not auto-repeat. Letters:
+`a c d e g i l n o r s t u x y z`. Off by default.
 
 `quick_accent.language` (`it`, `fr`, `de`, `es`, `pt` or `all`; default `it`) puts the
 letters that language uses most first: `à` for `a` in Italian, `ä` in German, `ã` in
@@ -973,7 +993,8 @@ src/
   tray.rs, autostart.rs, util.rs
   modules/
     mod.rs           Module trait + list
-    launcher/        app index, open windows, matcher, calculator, units, web search, UI
+    launcher/        app index, open windows, matcher, calculator, units, web search,
+                     files.rs: Windows Search index (OLE DB worker), UI
     window_walker.rs Alt+Tab with search, on the launcher's window list
     hosts_editor/    window and elevated save; parse.rs: lossless hosts parser
     env_vars/        window; store.rs: registry and --env-save; model.rs: lists, diff;
@@ -1115,6 +1136,8 @@ reparent_hotkey = Win+Alt+Shift+T
 delay_ms = 250
 ; it, fr, de, es, pt or all: which accented letters come first
 language = it
+; space, left_right (the arrows open the strip, Space types a space) or both
+activation = space
 
 [keyboard_manager]
 ; [apps] From -> To; To is a key, a shortcut, None or a "quoted text"; # = switched off
@@ -1232,7 +1255,8 @@ OneDrive with `CARGO_TARGET_DIR`.
       restarts, per-app exclusions.
 - [x] Image Resizer: custom size and format conversion in the window, all frames of
       animated GIFs, JPEG quality setting.
-- [ ] Launcher: currency conversion, files through the Windows Search index.
+- [x] Launcher: files through the Windows Search index (`/ query`).
+- [ ] Launcher: currency conversion.
 - [x] Color Picker: history of picked colours, HSL and other formats.
 - [x] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [x] Mouse Highlighter: optional always-on spotlight around the cursor (a ring, or the
@@ -1243,7 +1267,7 @@ OneDrive with `CARGO_TARGET_DIR`.
       scaled monitors, a guide that stays on screen.
 - [x] Text Snippets: per-app snippets.
 - [x] Text Snippets: an editor in the Settings window.
-- [ ] Quick Accent: a configurable activation key.
+- [x] Quick Accent: a configurable activation key (`Space`, `Left`/`Right` or both).
 - [x] Mouse Jump: live preview (DWM thumbnails of the windows over a snapshot of the
       desktop), window titles on hover, `Ctrl+click` to also activate a window.
 - [x] Window Layouts: restoring a window's size when it is dragged out of a zone, moving to
