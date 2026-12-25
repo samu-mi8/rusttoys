@@ -19,10 +19,15 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",
@@ -31,6 +36,7 @@ features = [
     "Win32_System_Registry",
     "Win32_System_RestartManager",
     "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Accessibility",
@@ -48,4 +54,6 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+# Symbols stay out (+26% size with "debuginfo", x3 unstripped): the crash log records
+# frames as module+offset, resolvable against an unstripped build of the same commit.
 strip = true
