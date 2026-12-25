@@ -1,12 +1,16 @@
 //! Text Extractor: freeze the screen, drag a rectangle, get its text in the clipboard.
 //!
-//! Recognition uses the OCR engine built into Windows (`Windows.Media.Ocr`) with the
-//! user's profile languages, on a worker thread. The frozen screenshot and its buffers
-//! exist only while the overlay is open.
+//! Recognition uses the OCR engine built into Windows (`Windows.Media.Ocr`) on a worker
+//! thread, in the language of `text_extractor.language` (`auto`: the user's profile
+//! languages). `L` cycles the installed OCR languages while selecting. Lines are kept as
+//! recognised or, with `text_extractor.lines = join`, merged into paragraphs. The frozen
+//! screenshot and its buffers exist only while the overlay is open.
 
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::Mutex;
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, HSTRING, PCWSTR};
+use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
@@ -58,12 +62,67 @@ struct Overlay {
     current: POINT,
     hint_font: HFONT,
     dpi: u32,
+    /// Installed OCR languages (`tag`, display name), read when the overlay opens.
+    langs: Vec<(String, String)>,
 }
 
 static OVERLAY: AtomicPtr<Overlay> = AtomicPtr::new(std::ptr::null_mut());
 
+struct Options {
+    /// BCP-47 tag of the OCR language; `None` for the user's profile languages.
+    language: Option<String>,
+    /// Merge lines into paragraphs instead of keeping the recognised line breaks.
+    join: bool,
+}
+
+/// Read by the UI thread and the OCR worker. `L` in the overlay changes `language` for
+/// the rest of the session (until the module is switched off or settings are reloaded).
+static OPTIONS: Mutex<Options> = Mutex::new(Options {
+    language: None,
+    join: false,
+});
+
+fn options() -> std::sync::MutexGuard<'static, Options> {
+    OPTIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[derive(Default)]
 pub struct TextExtractor;
+
+/// `text_extractor.language`: `auto` (or empty) means the user's profile languages.
+fn parse_language(value: &str) -> Option<String> {
+    let v = value.trim();
+    (!v.is_empty() && !v.eq_ignore_ascii_case("auto")).then(|| v.to_string())
+}
+
+/// Whether Windows has an OCR engine for `tag`. `Err` if the tag is not a language.
+fn language_supported(tag: &str) -> windows::core::Result<bool> {
+    let tag = HSTRING::from(tag);
+    if !Language::IsWellFormed(&tag)? {
+        return Err(windows::core::Error::empty());
+    }
+    OcrEngine::IsLanguageSupported(&Language::CreateLanguage(&tag)?)
+}
+
+/// The OCR languages installed on this PC, as (`tag`, display name).
+fn installed_languages() -> Vec<(String, String)> {
+    let Ok(list) = OcrEngine::AvailableRecognizerLanguages() else {
+        return Vec::new();
+    };
+    list.into_iter()
+        .filter_map(|l| {
+            let tag = l.LanguageTag().ok()?.to_string();
+            let name = l
+                .DisplayName()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|_| tag.clone());
+            Some((tag, name))
+        })
+        .collect()
+}
+
+const ADD_LANGUAGE_HELP: &str =
+    "Add one in Windows Settings > Time & language > Language & region (with \"Optical character recognition\").";
 
 impl Module for TextExtractor {
     fn id(&self) -> &'static str {
@@ -81,7 +140,31 @@ impl Module for TextExtractor {
     fn default_hotkey(&self) -> Option<&'static str> {
         Some("Win+Shift+T")
     }
-    fn enable(&mut self, _cfg: &Config) {
+    fn default_options(&self, cfg: &mut Config) {
+        cfg.set_default("text_extractor.language", "auto");
+        cfg.set_default("text_extractor.lines", "keep");
+    }
+    fn enable(&mut self, cfg: &Config) {
+        let mut language = parse_language(&cfg.str("text_extractor.language", "auto"));
+        if let Some(tag) = &language {
+            let problem = match language_supported(tag) {
+                Ok(true) => None,
+                Ok(false) => Some(format!("OCR for \"{tag}\" is not installed. {ADD_LANGUAGE_HELP}")),
+                Err(_) => Some(format!("\"{tag}\" is not a language tag (try it-IT or en-US).")),
+            };
+            if let Some(problem) = problem {
+                crate::notify(
+                    "Text Extractor",
+                    &format!("{problem} Using your profile languages for now."),
+                );
+                language = None;
+            }
+        }
+        let lines = cfg.str("text_extractor.lines", "keep");
+        *options() = Options {
+            language,
+            join: lines.trim().eq_ignore_ascii_case("join"),
+        };
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             let wc = WNDCLASSEXW {
@@ -172,6 +255,7 @@ fn open() {
             current: POINT::default(),
             hint_font: HFONT::default(),
             dpi: 96,
+            langs: installed_languages(),
         }));
         OVERLAY.store(overlay, Ordering::Relaxed);
         let o = &mut *overlay;
@@ -328,7 +412,7 @@ fn paint(o: &Overlay, dc: HDC, clip: RECT) {
             SelectObject(buf_dc, o.hint_font.into());
             SetTextColor(buf_dc, t.text);
             SetBkMode(buf_dc, TRANSPARENT);
-            let mut t = utf16("Drag over the text to copy  ·  Esc to cancel");
+            let mut t = utf16(&hint_text(o));
             let mut hr = h;
             DrawTextW(
                 buf_dc,
@@ -354,7 +438,13 @@ fn hint_rect(o: &Overlay) -> RECT {
         )
     };
     let primary_w = unsafe { GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN) };
-    let w = scale(420, o.dpi);
+    let w = unsafe {
+        let dc = GetDC(Some(o.hwnd));
+        let tw = crate::ui::text_width(dc, o.hint_font, &hint_text(o));
+        ReleaseDC(Some(o.hwnd), dc);
+        tw + scale(40, o.dpi)
+    }
+    .max(scale(300, o.dpi));
     let left = -vx + (primary_w - w) / 2;
     let top = -vy + scale(32, o.dpi);
     RECT {
@@ -363,6 +453,44 @@ fn hint_rect(o: &Overlay) -> RECT {
         right: left + w,
         bottom: top + scale(40, o.dpi),
     }
+}
+
+/// The hint pill: what to do, and the OCR language (`L` changes it when there is a choice).
+fn hint_text(o: &Overlay) -> String {
+    let language = options().language.clone();
+    let name = match &language {
+        None => "auto".to_string(),
+        Some(tag) => o
+            .langs
+            .iter()
+            .find(|(t, _)| t.eq_ignore_ascii_case(tag))
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| tag.clone()),
+    };
+    if o.langs.len() > 1 || language.is_some() {
+        format!("Drag over the text to copy  ·  L  language: {name}  ·  Esc to cancel")
+    } else {
+        "Drag over the text to copy  ·  Esc to cancel".to_string()
+    }
+}
+
+/// `L`: auto → each installed OCR language → auto.
+fn cycle_language(o: &Overlay) {
+    let mut opts = options();
+    let tags: Vec<&str> = o.langs.iter().map(|(t, _)| t.as_str()).collect();
+    opts.language = next_language(&tags, opts.language.as_deref()).map(str::to_string);
+}
+
+/// The language after `current` in the cycle `auto, tags[0], tags[1], ..., auto`.
+fn next_language<'a>(tags: &[&'a str], current: Option<&str>) -> Option<&'a str> {
+    let i = match current {
+        None => 0,
+        Some(c) => tags
+            .iter()
+            .position(|t| t.eq_ignore_ascii_case(c))
+            .map_or(0, |i| i + 1),
+    };
+    tags.get(i).copied()
 }
 
 /// Copies the selected pixels (upscaled if small) as tightly packed BGRA rows.
@@ -433,13 +561,49 @@ fn recognize(pixels: &[u8], w: i32, h: i32) -> windows::core::Result<String> {
         h,
         BitmapAlphaMode::Premultiplied,
     )?;
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
+    let (language, join) = {
+        let o = options();
+        (o.language.clone(), o.join)
+    };
+    let engine = match &language {
+        Some(tag) => OcrEngine::TryCreateFromLanguage(&Language::CreateLanguage(&HSTRING::from(tag))?),
+        None => OcrEngine::TryCreateFromUserProfileLanguages(),
+    }
+    .map_err(|_| {
+        let what = match &language {
+            Some(tag) => format!("no OCR engine for \"{tag}\""),
+            None => "none of your Windows languages has OCR installed".to_string(),
+        };
+        windows::core::Error::new(
+            windows::Win32::Foundation::E_FAIL,
+            format!("{what}. {ADD_LANGUAGE_HELP}"),
+        )
+    })?;
     let result = engine.RecognizeAsync(&bitmap)?.join()?;
     let mut lines = Vec::new();
     for line in result.Lines()? {
-        lines.push(line.Text()?.to_string());
+        let text = line.Text()?.to_string();
+        // The line's vertical extent, from its words: used to find paragraph breaks.
+        let (mut top, mut bottom) = (f32::MAX, f32::MIN);
+        for word in line.Words()? {
+            let r = word.BoundingRect()?;
+            top = top.min(r.Y);
+            bottom = bottom.max(r.Y + r.Height);
+        }
+        if top > bottom {
+            (top, bottom) = (0.0, 0.0);
+        }
+        lines.push(TextLine { text, top, bottom });
     }
-    Ok(lines.join("\r\n"))
+    Ok(if join {
+        join_lines(&lines)
+    } else {
+        lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\r\n")
+    })
 }
 
 /// Runs OCR off the UI thread, then fills the clipboard and reports back.
@@ -525,6 +689,11 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
         }
         WM_RBUTTONUP => close(),
         WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => close(),
+        WM_KEYDOWN if wp.0 == b'L' as usize && !o.langs.is_empty() => {
+            let _ = InvalidateRect(Some(hwnd), Some(&hint_rect(o)), false);
+            cycle_language(o);
+            let _ = InvalidateRect(Some(hwnd), Some(&hint_rect(o)), false);
+        }
         WM_ACTIVATE if wp.0 & 0xFFFF != 0 => o.activated = true,
         WM_ACTIVATE if o.activated => close(), // clicked into another window
         WM_NCDESTROY => {
@@ -540,4 +709,178 @@ unsafe fn fill(dc: HDC, r: RECT, c: COLORREF) {
     let b = CreateSolidBrush(c);
     FillRect(dc, &r, b);
     let _ = DeleteObject(b.into());
+}
+
+// ---------------------------------------------------------------------------
+// Joining lines (pure, unit-tested)
+
+/// A recognised line and its vertical extent in the image (0, 0 when unknown).
+struct TextLine {
+    text: String,
+    top: f32,
+    bottom: f32,
+}
+
+/// A vertical gap wider than this share of the typical line height starts a paragraph.
+const PARAGRAPH_GAP: f32 = 0.8;
+
+/// Merges lines into paragraphs (`\r\n` between paragraphs). A new paragraph starts where
+/// the gap to the previous line is clearly wider than usual, or where the text goes back
+/// up (a new column). Within a paragraph lines are joined with a space, or with nothing
+/// after a hyphenated word (see [`join_pair`]).
+fn join_lines(lines: &[TextLine]) -> String {
+    let mut heights: Vec<f32> = lines
+        .iter()
+        .map(|l| l.bottom - l.top)
+        .filter(|&h| h > 0.0)
+        .collect();
+    heights.sort_by(f32::total_cmp);
+    let typical = heights.get(heights.len() / 2).copied().unwrap_or(0.0);
+
+    let mut out = String::new();
+    let mut prev: Option<&TextLine> = None;
+    for line in lines {
+        let text = line.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        match prev {
+            None => out.push_str(text),
+            Some(p) => {
+                let gap = line.top - p.bottom;
+                let new_paragraph = typical > 0.0 && (gap > typical * PARAGRAPH_GAP || line.bottom <= p.top);
+                if new_paragraph {
+                    out.push_str("\r\n");
+                    out.push_str(text);
+                } else {
+                    join_pair(&mut out, text);
+                }
+            }
+        }
+        prev = Some(line);
+    }
+    out
+}
+
+/// Appends `next` to the paragraph in `out`: `exam-` + `ple` → `example` when the next
+/// line starts lowercase (a word split at the end of the line); `Jean-` + `Paul` keeps the
+/// hyphen without a space; Chinese and Japanese join without a space; anything else gets
+/// one space.
+fn join_pair(out: &mut String, next: &str) {
+    let first = next.chars().next().unwrap_or(' ');
+    let mut tail = out.chars().rev();
+    let last = tail.next().unwrap_or(' ');
+    let before = tail.next().unwrap_or(' ');
+    let hyphen = matches!(last, '-' | '\u{00AD}' | '\u{2010}');
+    if hyphen && before.is_alphabetic() {
+        if first.is_lowercase() {
+            out.pop(); // dehyphenate
+        } else if last == '\u{00AD}' {
+            out.pop(); // a soft hyphen is never shown
+        }
+    } else if !(is_cjk(last) && is_cjk(first)) {
+        out.push(' ');
+    }
+    out.push_str(next);
+}
+
+/// Scripts written without spaces between words (Han, kana, CJK punctuation).
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32,
+        0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str, top: f32) -> TextLine {
+        TextLine {
+            text: text.into(),
+            top,
+            bottom: top + 10.0,
+        }
+    }
+
+    #[test]
+    fn joins_lines_of_a_paragraph() {
+        let l = [line("The quick brown", 0.0), line("fox jumps.", 13.0)];
+        assert_eq!(join_lines(&l), "The quick brown fox jumps.");
+    }
+
+    #[test]
+    fn dehyphenates_words_split_across_lines() {
+        let l = [line("an exam-", 0.0), line("ple of it", 13.0)];
+        assert_eq!(join_lines(&l), "an example of it");
+        // Capital after the hyphen: a compound name, the hyphen stays.
+        let l = [line("Jean-", 0.0), line("Paul Sartre", 13.0)];
+        assert_eq!(join_lines(&l), "Jean-Paul Sartre");
+        // A dash on its own is not a split word.
+        let l = [line("this -", 0.0), line("that", 13.0)];
+        assert_eq!(join_lines(&l), "this - that");
+        // Soft hyphen disappears either way.
+        let l = [line("Bei\u{00AD}", 0.0), line("Spiel", 13.0)];
+        assert_eq!(join_lines(&l), "BeiSpiel");
+        // Accented lowercase letters count too.
+        let l = [line("perché la cit-", 0.0), line("tà è bella", 13.0)];
+        assert_eq!(join_lines(&l), "perché la città è bella");
+    }
+
+    #[test]
+    fn wide_gaps_and_columns_start_paragraphs() {
+        let l = [
+            line("First paragraph", 0.0),
+            line("goes on.", 13.0),
+            line("Second one.", 40.0),
+            // Back to the top: the next column.
+            line("Column two", 0.0),
+        ];
+        assert_eq!(
+            join_lines(&l),
+            "First paragraph goes on.\r\nSecond one.\r\nColumn two"
+        );
+    }
+
+    #[test]
+    fn without_geometry_everything_is_one_paragraph() {
+        let l = [
+            TextLine {
+                text: "a".into(),
+                top: 0.0,
+                bottom: 0.0,
+            },
+            TextLine {
+                text: " b ".into(),
+                top: 0.0,
+                bottom: 0.0,
+            },
+            TextLine {
+                text: "".into(),
+                top: 0.0,
+                bottom: 0.0,
+            },
+        ];
+        assert_eq!(join_lines(&l), "a b");
+        assert_eq!(join_lines(&[]), "");
+    }
+
+    #[test]
+    fn cjk_joins_without_spaces() {
+        let l = [line("日本語の", 0.0), line("テキスト", 13.0)];
+        assert_eq!(join_lines(&l), "日本語のテキスト");
+    }
+
+    #[test]
+    fn language_option_and_cycle() {
+        assert_eq!(parse_language("auto"), None);
+        assert_eq!(parse_language(" AUTO "), None);
+        assert_eq!(parse_language(""), None);
+        assert_eq!(parse_language(" it-IT "), Some("it-IT".into()));
+        let tags = ["en-US", "it-IT"];
+        assert_eq!(next_language(&tags, None), Some("en-US"));
+        assert_eq!(next_language(&tags, Some("en-us")), Some("it-IT"));
+        assert_eq!(next_language(&tags, Some("it-IT")), None, "back to auto");
+        assert_eq!(next_language(&tags, Some("fr-FR")), Some("en-US"));
+        assert_eq!(next_language(&[], None), None);
+    }
 }

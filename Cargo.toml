@@ -10,6 +10,7 @@ version = "0.62"
 features = [
     "Foundation",
     "Foundation_Collections",
+    "Globalization",
     "Graphics_Imaging",
     "Media_Ocr",
     "Storage_Streams",

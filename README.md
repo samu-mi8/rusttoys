@@ -134,6 +134,31 @@ forgets them) and shown as a strip of swatches under the magnifier, newest on th
 moving the mouse goes back to the colour under the cursor. `1`-`9` and `0` copy a swatch
 straight away.
 
+### Text Extractor details
+
+The hotkey freezes every monitor; drag over the text and it lands in the clipboard. `Esc`, a
+right click or the hotkey again cancel. Recognition uses the OCR engine built into Windows,
+on a worker thread, so nothing leaves the PC.
+
+- `text_extractor.language` picks the OCR language: `auto` (default) uses your Windows
+  profile languages, or write a tag such as `it-IT` or `en-US`. A language whose OCR is not
+  installed is reported in a notification and `auto` is used instead.
+- While selecting, `L` cycles `auto` and every installed OCR language; the hint at the top
+  shows the current one. The choice lasts until RustToys restarts or settings are reloaded.
+- `text_extractor.lines`: `keep` (default) copies the lines as recognised; `join` merges
+  them into paragraphs (a new paragraph where the gap between lines is wider than usual)
+  and rejoins words split across lines (`exam-` + `ple` → `example` when the next line
+  starts lowercase; `Jean-` + `Paul` keeps the hyphen).
+
+To add an OCR language, add the language in Windows Settings → Time & language → Language &
+region (its "Optical character recognition" feature comes with it), or only the OCR part,
+from an administrator PowerShell:
+
+```powershell
+Get-WindowsCapability -Online -Name "Language.OCR*"      # what is available / installed
+Add-WindowsCapability -Online -Name "Language.OCR~~~it-IT~0.0.1.0"
+```
+
 ### Screen Ruler details
 
 The hotkey freezes every monitor. Hovering shows the run of similar colour around the cursor,
@@ -515,6 +540,12 @@ layout_gsm5b7f_uid4352 = three_columns
 ; hex, rgb, css, hsl or hsv
 format = hex
 
+[text_extractor]
+; auto (Windows profile languages) or a language tag such as it-IT, en-US
+language = auto
+; keep (line by line) or join (paragraphs, words split by a hyphen rejoined)
+lines = keep
+
 [clipboard_history]
 max_items = 30
 
@@ -615,7 +646,7 @@ OneDrive with `CARGO_TARGET_DIR`.
       animated GIFs, JPEG quality setting.
 - [ ] Launcher: currency conversion, files through the Windows Search index.
 - [x] Color Picker: history of picked colours, HSL and other formats.
-- [ ] Text Extractor: choose the OCR language, keep line breaks or join lines.
+- [x] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
 - [ ] Keyboard Manager: rules that apply only in some apps, remapping a key to a text, an
       editor for the rules in the Settings window.
