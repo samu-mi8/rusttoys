@@ -112,6 +112,18 @@ impl Module for Workspaces {
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("workspaces.launch_timeout", DEFAULT_TIMEOUT_S);
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::int(
+            "launch_timeout",
+            "Launch timeout",
+            "Seconds a restore waits for the apps it starts",
+            5,
+            300,
+            5,
+        )];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let timeout = cfg
             .usize("workspaces.launch_timeout", DEFAULT_TIMEOUT_S)

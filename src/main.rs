@@ -11,6 +11,7 @@ mod config;
 mod hotkey;
 mod keys;
 mod modules;
+mod options;
 mod settings;
 mod theme;
 mod tray;
@@ -250,6 +251,28 @@ impl Host {
         self.cfg.save();
         self.slots[i].hotkey = Some(text);
         self.register(i);
+        self.refresh_settings();
+    }
+
+    /// The stored value of one of module `i`'s options (`key` without the section).
+    pub fn option_value(&self, i: usize, key: &str) -> String {
+        let id = self.slots[i].module.id();
+        self.cfg.str(&format!("{id}.{key}"), "")
+    }
+
+    /// An option changed in the Settings window: saved, then applied to the module if it
+    /// is on.
+    pub fn set_option_value(&mut self, i: usize, key: &str, value: &str) {
+        let id = self.slots[i].module.id();
+        let full = format!("{id}.{key}");
+        if self.cfg.has(&full) && self.cfg.str(&full, "") == value {
+            return;
+        }
+        self.cfg.set(&full, value);
+        self.cfg.save();
+        if self.slots[i].enabled {
+            self.slots[i].module.reconfigure(&self.cfg);
+        }
         self.refresh_settings();
     }
 

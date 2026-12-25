@@ -32,6 +32,15 @@ impl Module for Awake {
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("awake.keep_display", false);
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::bool(
+            "keep_display",
+            "Keep the screen on",
+            "Not only the PC: the display stays on too",
+        )];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let mut flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED;
         if cfg.bool("awake.keep_display", false) {

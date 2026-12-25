@@ -268,6 +268,15 @@ impl Module for TextSnippets {
             cfg.set("text_snippets.shrug", "¯\\\\_(ツ)_/¯");
         }
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::text(
+            "prefix",
+            "Prefix",
+            "Typed before an abbreviation; the snippets are in config.ini",
+        )];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let expander = Expander::new(
             &cfg.str("text_snippets.prefix", ";"),

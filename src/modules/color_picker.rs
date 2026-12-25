@@ -174,6 +174,26 @@ impl Module for ColorPicker {
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("color_picker.format", "hex");
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::choice(
+            "format",
+            "Copied format",
+            "What a click copies",
+            &[
+                ("hex", "HEX  #12ABFF"),
+                ("rgb", "RGB  18, 171, 255"),
+                ("css", "CSS  rgb(18, 171, 255)"),
+                ("hsl", "HSL  hsl(201, 100%, 54%)"),
+                ("hsv", "HSV  hsv(201, 93%, 100%)"),
+            ],
+        )];
+        OPTIONS
+    }
+    /// Only the format changes: keep the colour history.
+    fn reconfigure(&mut self, cfg: &Config) {
+        self.format = Format::parse(&cfg.str("color_picker.format", "hex"));
+    }
     fn enable(&mut self, cfg: &Config) {
         self.format = Format::parse(&cfg.str("color_picker.format", "hex"));
         unsafe {

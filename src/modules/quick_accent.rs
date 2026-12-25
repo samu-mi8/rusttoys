@@ -305,6 +305,33 @@ impl Module for QuickAccent {
         cfg.set_default("quick_accent.delay_ms", 250);
         cfg.set_default("quick_accent.language", "it");
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[
+            O::int(
+                "delay_ms",
+                "Delay",
+                "Milliseconds a letter is held before the strip can open",
+                0,
+                2000,
+                50,
+            ),
+            O::choice(
+                "language",
+                "Language",
+                "Its accented letters come first in the strip",
+                &[
+                    ("it", "Italian"),
+                    ("fr", "French"),
+                    ("de", "German"),
+                    ("es", "Spanish"),
+                    ("pt", "Portuguese"),
+                    ("all", "All (default order)"),
+                ],
+            ),
+        ];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let delay_ms = cfg.usize("quick_accent.delay_ms", 250).min(2000) as u32;
         let order = language_order(&cfg.str("quick_accent.language", "it").to_ascii_lowercase());

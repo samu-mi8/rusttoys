@@ -70,6 +70,23 @@ impl Module for MouseHighlighter {
         cfg.set_default("mouse_highlighter.right_color", "#3BA0FF");
         cfg.set_default("mouse_highlighter.opacity", 60);
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[
+            O::int(
+                "radius",
+                "Radius",
+                "Size of the circle, in pixels at 100%",
+                6,
+                120,
+                2,
+            ),
+            O::color("left_color", "Left click colour", "#RRGGBB"),
+            O::color("right_color", "Right click colour", "#RRGGBB"),
+            O::int("opacity", "Opacity", "Percent, 10-100", 10, 100, 5),
+        ];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let color = |key: &str, default| {
             parse_hex(&cfg.str(&format!("mouse_highlighter.{key}"), "")).unwrap_or(default)
