@@ -38,6 +38,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Power Menu** | `Win+Ctrl+Alt+P` | Lock, sleep, hibernate, sign out, restart, shut down or turn the screen off, from the keyboard |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
+| **Shortcut Guide** | hold `Win` | Hold the Windows key for a moment: an overlay lists the RustToys hotkeys (as configured) and the most useful Windows shortcuts |
 | **Hosts File Editor** | — | Lists the entries of the `hosts` file: switch them on and off, add, edit, delete; asks for admin rights only to save (from the tray) |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
@@ -370,6 +371,36 @@ menu, as does clicking elsewhere. Holding a key never confirms (auto-repeat is i
 - Sign out, restart and shut down use `ExitWindowsEx` without forcing: apps with unsaved
   work can still ask to save it. Shut down is a full shutdown, not Fast Startup's.
 
+### Shortcut Guide details
+
+Hold the Windows key alone for `shortcut_guide.delay_ms` (900 ms) and an overlay appears on
+the monitor of the active window: the screen dims and a panel shows cards of shortcuts in
+columns, with keys drawn as keycaps.
+
+- **RustToys**: every enabled module that has a hotkey, with its icon and the hotkey it
+  has *now* in `config.ini` (a hotkey taken by another program is shown in red as "not
+  active"), plus how to use Quick Accent, Text Snippets (with your prefix) and Window
+  Layouts when they are on.
+- **Windows**: Start, Explorer, Search, Run, Settings, `Win+X`, quick settings,
+  notifications, lock, Task Manager; `Alt+Tab`, task view, show desktop, `Win+1…9`,
+  maximize, minimize, snap, snap layouts, move to the other monitor; virtual desktops;
+  clipboard history, emoji, screenshots, voice typing, input language.
+
+Releasing `Win`, pressing any other key or clicking hides it. Keys are never swallowed:
+`Win+E` pressed while the guide is up opens Explorer as usual. When releasing `Win` is what
+closes the guide, a dummy key is sent before the release so the Start menu does not open
+too. A quick tap of `Win` still opens Start, and `Win+<key>` shortcuts typed at any speed
+never show the guide. The columns are balanced and the content shrinks (down to about half
+size) when it does not fit, so it reads on small and high-DPI screens alike.
+
+`--run shortcut_guide` or the tray entry show it until a key or a click.
+
+It is **on by default**: while on, the module has one idle thread with a low-level keyboard
+hook that looks at the Windows keys only (a couple of comparisons per key event, everything
+else passes straight through) and a hidden window; the delay timer exists only while `Win`
+is held, and the overlay's picture is drawn once when it opens and not kept. Switch it off
+in the Settings window if you would rather not have the hook.
+
 ### Hosts File Editor details
 
 Opens from the tray menu (or `--run hosts_editor`) and lists the entries of
@@ -410,7 +441,7 @@ its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. 
 `text_extractor`, `plain_paste`,
 `screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
 `find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `zoom`, `keyboard_manager`, `power_menu`,
-`hosts_editor`, `file_locksmith` and `image_resizer` (both take a path:
+`shortcut_guide` (shows the guide until a key or click), `hosts_editor`, `file_locksmith` and `image_resizer` (both take a path:
 `--run image_resizer "C:\photo.jpg"`), and `workspaces` (with a name it restores that
 workspace: `--run workspaces "Coding"`; without, it opens the list).
 
@@ -427,8 +458,8 @@ workspace: `--run workspaces "Coding"`; without, it opens the list).
   highlighting, the Keyboard Manager's only while it has rules, the Text Extractor's,
   Screen Ruler's and Mouse Jump's screenshots only while open. A disabled module costs a
   few bytes.
-- **Keyboard hooks** (`src/keys.rs`): Keyboard Manager, Quick Accent and Text Snippets each
-  run their low-level hook on a thread of their own, so a busy window never delays typing.
+- **Keyboard hooks** (`src/keys.rs`): Keyboard Manager, Quick Accent, Text Snippets and
+  Shortcut Guide each run their low-level hook on a thread of their own, so a busy window never delays typing.
   Every key RustToys sends is tagged and ignored by all of them: one module's output is
   never another's input.
 - **Theme** (`src/theme.rs`): one palette (`Theme`: `bg`, `card`, `card_border`, `chip`,
@@ -472,6 +503,7 @@ src/
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
     keyboard_manager.rs file_locksmith.rs image_resizer.rs power_menu.rs awake.rs zoom.rs
     workspaces.rs    save and restore window layouts (workspaces.ini)
+    shortcut_guide.rs hold Win: overlay of RustToys and Windows shortcuts
 ```
 
 ### Adding a module
@@ -556,6 +588,11 @@ launch_timeout = 30
 
 [awake]
 keep_display = false
+
+[shortcut_guide]
+enabled = true
+; how long Win must be held alone before the guide shows (200-5000)
+delay_ms = 900
 ```
 
 If PowerToys is running it holds `Alt+Space`, `Win+Shift+C` and `Win+Shift+T`; either
@@ -591,7 +628,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] **Quick Accent**: hold a letter and press `Space` to pick `à á â ä…`.
 - [x] **Workspaces**: save a set of apps with their window positions and restore it with one
       hotkey.
-- [ ] **Shortcut Guide**: hold `Win` to see the Windows and RustToys shortcuts.
+- [x] **Shortcut Guide**: hold `Win` to see the Windows and RustToys shortcuts.
 - [x] **Mouse Jump**: jump across large or multiple monitors by clicking on a thumbnail of
       the desktop.
 - [ ] **New+**: "New from template" in Explorer's context menu, from a folder of templates.
