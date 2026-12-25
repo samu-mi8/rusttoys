@@ -71,6 +71,21 @@ impl Config {
             .collect()
     }
 
+    /// Replaces every key of a section, except the ones in `keep`, with `entries` (keys
+    /// without the `section.` prefix): the editors of lists stored as keys (Text Snippets)
+    /// use it, so deleted entries go away. Other sections are untouched; entries named in
+    /// `keep` are skipped.
+    pub fn replace_section(&mut self, section: &str, keep: &[&str], entries: &[(String, String)]) {
+        let prefix = format!("{section}.");
+        self.values
+            .retain(|k, _| k.strip_prefix(&prefix).is_none_or(|rest| keep.contains(&rest)));
+        for (key, value) in entries {
+            if !keep.contains(&key.as_str()) {
+                self.values.insert(format!("{prefix}{key}"), value.clone());
+            }
+        }
+    }
+
     pub fn has(&self, key: &str) -> bool {
         self.values.contains_key(key)
     }
@@ -152,5 +167,38 @@ mod tests {
         assert!(back.bool("launcher.enabled", false));
         assert!(!back.bool("awake.keep_display", true));
         assert_eq!(back.usize("launcher.max_rows", 8), 8);
+    }
+
+    #[test]
+    fn replaces_a_section_but_the_kept_keys() {
+        let mut c = Config {
+            values: parse_ini(
+                "[text_snippets]\nenabled = true\nprefix = ;\nmail = a\nsig = b\n\
+                 [text_snippets.code.exe]\nlog = c\n[text_snippets_other]\nx = 1\n[zoom]\nlevel = 2\n",
+            ),
+        };
+        c.replace_section(
+            "text_snippets",
+            &["enabled", "prefix"],
+            &[
+                ("mail".into(), "new".into()),
+                ("code.exe.dbg".into(), "d".into()),
+                ("prefix".into(), "ignored".into()),
+            ],
+        );
+        let back = Config {
+            values: parse_ini(&c.to_ini()),
+        };
+        assert_eq!(
+            back.section("text_snippets"),
+            vec![
+                ("code.exe.dbg".to_string(), "d".to_string()),
+                ("enabled".to_string(), "true".to_string()),
+                ("mail".to_string(), "new".to_string()),
+                ("prefix".to_string(), ";".to_string()),
+            ]
+        );
+        assert_eq!(back.str("text_snippets_other.x", ""), "1");
+        assert_eq!(back.str("zoom.level", ""), "2");
     }
 }

@@ -19,6 +19,7 @@ mod keys;
 mod modules;
 mod options;
 mod settings;
+mod settings_editors;
 mod theme;
 mod tray;
 mod ui;
@@ -312,6 +313,42 @@ impl Host {
             self.slots[i].module.reconfigure(&self.cfg);
         }
         self.refresh_settings();
+    }
+
+    /// Every key of module `i`'s section (without the section), for editors of lists
+    /// stored as keys.
+    pub fn section_entries(&self, i: usize) -> Vec<(String, String)> {
+        self.cfg.section(self.slots[i].module.id())
+    }
+
+    /// Replaces the keys of module `i`'s section, except `keep`, with `entries` (see
+    /// `Config::replace_section`); saved, then applied to the module if it is on.
+    pub fn replace_section_entries(&mut self, i: usize, keep: &[&str], entries: &[(String, String)]) {
+        let id = self.slots[i].module.id();
+        let before = self.cfg.section(id);
+        self.cfg.replace_section(id, keep, entries);
+        if self.cfg.section(id) == before {
+            return;
+        }
+        self.cfg.save();
+        if self.slots[i].enabled {
+            self.slots[i].module.reconfigure(&self.cfg);
+        }
+        self.refresh_settings();
+    }
+
+    /// Stops module `i` for a moment (`paused`) and starts it again, if it is on: an
+    /// editor recording a key does it so the module's own keyboard hook does not change
+    /// the keys it records.
+    pub fn pause_module(&mut self, i: usize, paused: bool) {
+        if !self.slots[i].enabled {
+            return;
+        }
+        if paused {
+            self.slots[i].module.disable();
+        } else {
+            self.slots[i].module.enable(&self.cfg);
+        }
     }
 
     /// `general.theme`, from the Settings window.

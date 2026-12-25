@@ -60,9 +60,16 @@ field. In a field, `Enter` (or `Tab`, or clicking elsewhere) saves, `Esc` cancel
 are kept within their range and an invalid value is explained under the label. Every
 change is written to `config.ini` at once and applied to the module straight away (it is
 restarted with the new value if it is on; Color Picker and Clipboard History apply it in
-place and keep their history). Options with no editor of their own, such as
-the Text Snippets abbreviations, stay in `config.ini`: **Open config.ini** in the footer
-opens it.
+place and keep their history). **Open config.ini** in the footer opens the file.
+
+Two lists have an editor window of their own, opened by a button in the module's options
+(its row says how many entries there are): **Edit rules…** for the Keyboard Manager and
+**Edit snippets…** for Text Snippets. The editor shows one row per rule or snippet, checks
+each row as you type with the same parser the module uses (the reason appears under the
+row in red; warnings, such as a rule that never applies, in the accent colour), and writes
+nothing until **Save** (`Ctrl+S`); **Cancel** drops the changes, and closing the window (or
+the Settings window) with unsaved changes asks first. `Tab` moves between fields. Saving
+is refused while a row has an error, and applies the list to the module at once.
 
 Every RustToys window (Settings, Launcher, popups, overlays) follows the Windows light or
 dark app mode and uses the system accent colour, and switches as soon as either changes in
@@ -233,8 +240,9 @@ front. It closes by itself when the original window closes.
 
 ### Keyboard Manager details
 
-Rules are separated by `;`. Edit them in the module's options in the Settings window
-(applied at once) or in `config.ini` (applied after "Reload settings"):
+Rules are separated by `;`. Edit them with **Edit rules…** in the module's options in the
+Settings window (applied when you save) or in `config.ini` (applied after "Reload
+settings"):
 
 ```ini
 [keyboard_manager]
@@ -259,6 +267,21 @@ remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; RAlt -> RCtrl; ScrollLock -> None; F1
   out. For the same key, rules for named apps win over `[!...]` rules, which win over rules
   without a list; otherwise the first written wins. Store apps (UWP) run inside
   `applicationframehost.exe`, which is the name they match.
+
+**The rules editor** lists one rule per row: a checkbox (on/off), **From**, **To** and
+**Apps** (`code.exe, devenv`, or `!game.exe` for everywhere else; empty for every app),
+with up/down buttons to reorder (order matters among rules for the same apps) and a
+delete button. The record button next to From and To captures a key or a shortcut by
+pressing it: while it waits, the RustToys hotkeys and the Keyboard Manager's own hook are
+off, so the key arrives as you press it (`CapsLock` is recorded as `CapsLock` even if a
+rule maps it). A modifier pressed and released alone is recorded by itself: the left one
+as the generic name (`Ctrl`, both sides), the right one as its own (`RCtrl`). Any click
+or switching window cancels recording; keys Windows keeps for itself (`Win+L`) cannot be
+recorded and are typed instead. A text target is typed in To with its quotes
+(`"Best regards,\nSamuele"`). A rule switched off stays in the list, written with a `#`
+in front (`remap = CapsLock -> Esc; # Ctrl+Q -> Alt+F4`), which the module skips; files
+written by older versions read the same. Rows that repeat an earlier rule's key for the
+same apps get a warning, since the first one wins.
 
 Rules that cannot be read are reported in a notification with the reason
 (`"Foo -> A" (unknown key or shortcut "Foo")`) and skipped. The keyboard hook runs on a
@@ -314,8 +337,9 @@ active, `Esc` clears the filter and then closes.
 
 ### Text Snippets details
 
-Each key of the `[text_snippets]` section is an abbreviation (after the prefix) and its
-value the text it becomes:
+Edit the snippets with **Edit snippets…** in the module's options in the Settings window
+(the prefix has its own row there), or in `config.ini`. Each key of the `[text_snippets]`
+section is an abbreviation (after the prefix) and its value the text it becomes:
 
 ```ini
 [text_snippets]
@@ -355,6 +379,21 @@ file). A key names an app when it contains `.exe.`, so ordinary abbreviations wi
 (`e.g`) stay general. With per-app snippets the hook thread keeps the name of the
 foreground app in memory, refreshed by a WinEvent hook when another window comes to the
 front (the same helper the Keyboard Manager uses): typing never queries processes.
+
+**The snippets editor** lists one snippet per row: **Abbreviation** (without the prefix),
+**App** (an executable such as `code.exe`; empty for every app) and a one-line preview of
+the **Text**. The text of the selected snippet is edited in the box under the list with
+real line breaks (`Enter`) and tabs (`Tab`); it is written back escaped (`\n`, `\t`,
+`\\`), under a line listing the placeholders. Save rewrites the snippet keys of
+`[text_snippets]` (a deleted snippet is removed, per-app ones are written as
+`code.exe.log`), leaving `enabled`, `prefix` and every other section alone; like every
+save from the Settings window, the file is rewritten in RustToys' own layout, so comments
+in it do not survive. Rows are checked as you type: an empty or repeated abbreviation, one
+with spaces, `=` or the prefix typed in, an app that is not an `.exe`, an empty text or an
+abbreviation too long to be recognised are errors; an abbreviation hidden by a shorter
+one that starts it (`;m` and `;mail`, also across a general and a per-app snippet), spaces
+at the ends of the text (the file trims them) and capitals (saved in lowercase) get a
+warning.
 
 To recognise abbreviations the module keeps the last 40 characters typed, **in memory
 only**, and forgets them on `Enter`, `Tab`, arrow keys, shortcuts and when another window
@@ -789,6 +828,7 @@ only in the process totals.
 src/
   main.rs            host: tray, hotkeys, module registry, --run
   settings.rs        Settings window, with the module options editor
+  settings_editors.rs editor windows for Keyboard Manager rules and Text Snippets
   options.rs         option specs: validation, clamping, stepping, formatting
   about.rs           About window: version, process figures, per-module measurements
   crash.rs           crash log: panic hook and unhandled-exception filter
@@ -831,7 +871,7 @@ does while File Explorer is in front.
 Options: write their defaults in `default_options` (`cfg.set_default("my_module.size", 8)`)
 and read them in `enable`, as before. To make them editable in the Settings window, also
 list them in `options()` (`src/options.rs`: `Bool`, `Int`, `Float`, `Choice`, `Color`,
-`Text`):
+`Text`, and `Button`, which opens an editor window from `src/settings_editors.rs`):
 
 ```rust
 fn options(&self) -> &'static [crate::modules::OptionSpec] {
@@ -925,7 +965,7 @@ delay_ms = 250
 language = it
 
 [keyboard_manager]
-; [apps] From -> To; To is a key, a shortcut, None or a "quoted text"
+; [apps] From -> To; To is a key, a shortcut, None or a "quoted text"; # = switched off
 remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; [code.exe] F13 -> "TODO: "
 
 [zoom]
@@ -1035,11 +1075,11 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
 - [x] Keyboard Manager: rules that apply only in some apps, remapping a key to a text.
-- [ ] Keyboard Manager: an editor for the rules in the Settings window.
+- [x] Keyboard Manager: an editor for the rules in the Settings window.
 - [x] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
 - [x] Text Snippets: per-app snippets.
-- [ ] Text Snippets: an editor in the Settings window.
+- [x] Text Snippets: an editor in the Settings window.
 - [ ] Quick Accent: a configurable activation key.
 - [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
 - [x] Window Layouts: restoring a window's size when it is dragged out of a zone, moving to
