@@ -3,7 +3,7 @@
 A PowerToys-style suite of Windows utilities, written in Rust to stay out of the way:
 **one native process, no .NET, no WebView, no GPU, zero CPU while idle.**
 
-| | RustToys 0.5 (17 modules) | PowerToys |
+| | RustToys 0.5 (18 modules) | PowerToys |
 |---|---|---|
 | Processes | 1 | one per module, plus helpers (11 on the dev machine) |
 | Executable | ~770 KB, no installer | hundreds of MB installed |
@@ -18,6 +18,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | Module | Default hotkey | What it does |
 |---|---|---|
 | **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator, `> command` runner |
+| **Window Walker** | `Win+Ctrl+W` | `Alt+Tab` with search: type part of a title or program name, `Enter` switches, `Ctrl+W` closes the window |
 | **Always On Top** | `Win+Ctrl+T` | Pins the active window above all others and outlines it; press again to unpin |
 | **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX or RGB) |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
@@ -52,6 +53,26 @@ the mouse wheel when it does not fit on screen.
   `sqrt sin cos tan ln log abs round floor ceil`.
 - Keys: `↑ ↓ PgUp PgDn`, `Enter` opens, `Ctrl+Shift+Enter` as administrator, `Esc` clears
   then hides, `Ctrl+Backspace` deletes a word, `Ctrl+V` pastes.
+
+### Window Walker details
+
+The hotkey lists the open windows front to back (the same list the Launcher's `<` switcher
+shows), each with its program icon, title and program name, and whether it is minimized. As
+with `Alt+Tab`, the window you came from is first and the one before it is preselected, so
+hotkey + `Enter` goes back to the previous window.
+
+- Type to filter by title or program name, ranked like the Launcher (`vsc` finds Visual
+  Studio Code, `chrome` every Chrome window); accents ignored.
+- `↑ ↓`, `Tab`/`Shift+Tab` (wrapping), `PgUp PgDn Home End` or the mouse choose;
+  `Enter` or a click switches, restoring the window if minimized.
+- `Ctrl+W`, `Del` or a middle click closes the selected window (as its X button would)
+  and the list refreshes. A window that asks "save changes?" stays open and comes back in
+  the list; windows of programs running as administrator cannot be closed from here unless
+  RustToys runs elevated too.
+- `Esc`, the hotkey again or clicking elsewhere hides the list.
+
+It does not take over `Alt+Tab`; pick any other combination in the Settings window.
+Nothing runs while the list is hidden: the window list is read when it opens.
 
 ### Color Picker details
 
@@ -196,7 +217,7 @@ The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) 
 
 `rusttoys.exe --run <module> [argument]` activates a module in the running instance, as
 its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
-`launcher`, `always_on_top`, `color_picker`, `text_extractor`, `plain_paste`,
+`launcher`, `window_walker`, `always_on_top`, `color_picker`, `text_extractor`, `plain_paste`,
 `screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
 `find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `keyboard_manager`, `file_locksmith` and
 `image_resizer` (both take a path: `--run image_resizer "C:\photo.jpg"`).
@@ -234,6 +255,7 @@ src/
   modules/
     mod.rs           Module trait + list
     launcher/        app index, open windows, matcher, calculator, UI
+    window_walker.rs Alt+Tab with search, on the launcher's window list
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
     crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
@@ -254,6 +276,10 @@ Comments go on lines of their own (`;` or `#` first): anything after `=` is the 
 [launcher]
 enabled = true
 hotkey = Alt+Space
+max_rows = 8
+
+[window_walker]
+hotkey = Win+Ctrl+W
 max_rows = 8
 
 [color_picker]
@@ -329,7 +355,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] **Registry Preview**: open a `.reg` file and see, key by key, what it would change
       before importing it.
 - [ ] **Zoom**: magnify the area around the cursor while a hotkey is held (presentations).
-- [ ] **Window walker**: `Alt+Tab` replacement with search, built on the Launcher's window
+- [x] **Window walker**: `Alt+Tab` replacement with search, built on the Launcher's window
       list.
 - [ ] **Power menu**: one hotkey for lock, sleep, restart, shut down and turning the screen
       off.
