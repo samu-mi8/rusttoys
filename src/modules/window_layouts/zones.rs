@@ -274,6 +274,60 @@ pub fn step(count: usize, current: Option<usize>, forward: bool) -> Option<usize
     })
 }
 
+/// Keyboard moves across monitors. `counts[m]` is the number of zones of monitor `m`
+/// (monitors in left-to-right order); the window is on `monitor`, in zone `current`
+/// (`None`: in no zone). Returns the monitor and zone to move to: the next (previous)
+/// zone of the same monitor; past its last (first) zone, the first (last) zone of the
+/// next (previous) monitor that has zones, wrapping around. A window in no zone goes to
+/// the first (last) zone of its own monitor. With one monitor this wraps like [`step`].
+pub fn walk(
+    counts: &[usize],
+    monitor: usize,
+    current: Option<usize>,
+    forward: bool,
+) -> Option<(usize, usize)> {
+    let n = counts.len();
+    let here = *counts.get(monitor)?;
+    match current {
+        None if here > 0 => return step(here, None, forward).map(|z| (monitor, z)),
+        Some(i) if forward && i + 1 < here => return Some((monitor, i + 1)),
+        Some(i) if !forward && i > 0 && i <= here => return Some((monitor, i - 1)),
+        _ => {}
+    }
+    (1..=n).find_map(|k| {
+        let m = if forward {
+            (monitor + k) % n
+        } else {
+            (monitor + n - k) % n
+        };
+        let c = counts[m];
+        (c > 0).then(|| (m, if forward { 0 } else { c - 1 }))
+    })
+}
+
+/// Whether two rectangles match within `tolerance` pixels on every side.
+pub fn near(a: &RECT, b: &RECT, tolerance: i32) -> bool {
+    (a.left - b.left).abs() <= tolerance
+        && (a.top - b.top).abs() <= tolerance
+        && (a.right - b.right).abs() <= tolerance
+        && (a.bottom - b.bottom).abs() <= tolerance
+}
+
+/// Where a window dragged out of a zone goes when it gets back its size from before the
+/// snap (`size`, the whole window rectangle): same top, and the cursor (at `cursor_x`)
+/// keeps its relative place across the width, so the title bar stays under it.
+pub fn restored_rect(window: RECT, size: (i32, i32), cursor_x: i32) -> RECT {
+    let width = (window.right - window.left).max(1) as i64;
+    let into = (cursor_x - window.left).clamp(0, width as i32) as i64;
+    let left = cursor_x - (into * size.0 as i64 / width) as i32;
+    RECT {
+        left,
+        top: window.top,
+        right: left + size.0,
+        bottom: window.top + size.1,
+    }
+}
+
 /// A stable name for a monitor, used as a `config.ini` key.
 ///
 /// `interface` is the monitor's device interface name, such as
@@ -483,6 +537,46 @@ mod tests {
         assert_eq!(step(3, None, true), Some(0));
         assert_eq!(step(3, None, false), Some(2));
         assert_eq!(step(0, None, true), None);
+    }
+
+    #[test]
+    fn keyboard_moves_walk_across_monitors() {
+        let counts = [3, 2];
+        // Within a monitor.
+        assert_eq!(walk(&counts, 0, Some(1), true), Some((0, 2)));
+        assert_eq!(walk(&counts, 1, Some(1), false), Some((1, 0)));
+        // Past the last zone: the first of the next monitor, and around.
+        assert_eq!(walk(&counts, 0, Some(2), true), Some((1, 0)));
+        assert_eq!(walk(&counts, 1, Some(1), true), Some((0, 0)));
+        // Before the first zone: the last of the previous monitor, and around.
+        assert_eq!(walk(&counts, 1, Some(0), false), Some((0, 2)));
+        assert_eq!(walk(&counts, 0, Some(0), false), Some((1, 1)));
+        // In no zone: its own monitor's first or last zone.
+        assert_eq!(walk(&counts, 1, None, true), Some((1, 0)));
+        assert_eq!(walk(&counts, 1, None, false), Some((1, 1)));
+        // One monitor wraps around like `step`.
+        assert_eq!(walk(&[3], 0, Some(2), true), Some((0, 0)));
+        assert_eq!(walk(&[3], 0, Some(0), false), Some((0, 2)));
+        // Monitors without zones are skipped.
+        assert_eq!(walk(&[2, 0, 4], 0, Some(1), true), Some((2, 0)));
+        assert_eq!(walk(&[2, 0, 4], 2, Some(0), false), Some((0, 1)));
+        assert_eq!(walk(&[0, 2], 0, None, true), Some((1, 0)));
+        assert_eq!(walk(&[0, 0], 0, None, true), None);
+        assert_eq!(walk(&[], 0, None, true), None);
+        assert_eq!(walk(&[2], 3, None, true), None, "unknown monitor");
+    }
+
+    #[test]
+    fn restoring_keeps_the_title_bar_under_the_cursor() {
+        // An 800 px wide snapped window, grabbed at a quarter of its width.
+        let window = rect(100, 50, 900, 1050);
+        let r = restored_rect(window, (400, 300), 300);
+        assert_eq!(tuple(r), (200, 50, 600, 350));
+        assert_eq!(300 - r.left, (r.right - r.left) / 4, "still a quarter in");
+        // A cursor outside the window is treated as on its edge.
+        assert_eq!(tuple(restored_rect(window, (400, 300), 50)), (50, 50, 450, 350));
+        assert!(near(&rect(0, 0, 10, 10), &rect(2, -2, 8, 12), 2));
+        assert!(!near(&rect(0, 0, 10, 10), &rect(3, 0, 10, 10), 2));
     }
 
     #[test]
