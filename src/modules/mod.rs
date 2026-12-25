@@ -16,6 +16,7 @@ pub mod keyboard_manager;
 pub mod launcher;
 pub mod mouse_highlighter;
 pub mod mouse_jump;
+pub mod peek;
 pub mod plain_paste;
 pub mod power_menu;
 pub mod quick_accent;
@@ -69,6 +70,15 @@ pub trait Module {
     fn activate_with(&mut self, _arg: &str) {
         self.activate();
     }
+    /// Modules whose hotkey only applies in some places (Peek: while File Explorer is in
+    /// front) register it themselves: the host then calls `set_own_hotkey` instead of
+    /// registering the combination globally.
+    fn owns_hotkey(&self) -> bool {
+        false
+    }
+    /// For modules that own their hotkey: the combination to use, or `None` to release
+    /// it (module turned off, Settings recording a new combination).
+    fn set_own_hotkey(&mut self, _hotkey: Option<crate::hotkey::Hotkey>) {}
     /// Whether the tray menu offers this module as a one-click action.
     fn in_tray(&self) -> bool {
         false
@@ -103,6 +113,7 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(keyboard_manager::KeyboardManager::default()),
         Box::new(file_locksmith::FileLocksmith),
         Box::new(image_resizer::ImageResizer::default()),
+        Box::new(peek::Peek::default()),
         Box::new(power_menu::PowerMenu),
         Box::new(hosts_editor::HostsEditor),
         Box::new(shortcut_guide::ShortcutGuide::default()),
