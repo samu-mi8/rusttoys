@@ -21,6 +21,7 @@ pub mod peek;
 pub mod plain_paste;
 pub mod power_menu;
 pub mod quick_accent;
+pub mod registry_preview;
 pub mod screen_ruler;
 pub mod shortcut_guide;
 pub mod text_extractor;
@@ -118,6 +119,7 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(power_menu::PowerMenu),
         Box::new(hosts_editor::HostsEditor),
         Box::new(env_vars::EnvVars),
+        Box::new(registry_preview::RegistryPreview),
         Box::new(shortcut_guide::ShortcutGuide::default()),
         Box::new(awake::Awake),
     ]
