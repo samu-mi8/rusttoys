@@ -21,6 +21,7 @@ pub mod quick_accent;
 pub mod screen_ruler;
 pub mod text_extractor;
 pub mod text_snippets;
+pub mod window_walker;
 
 use crate::config::Config;
 
@@ -60,6 +61,7 @@ pub trait Module {
 pub fn all() -> Vec<Box<dyn Module>> {
     vec![
         Box::new(launcher::LauncherModule::default()),
+        Box::new(window_walker::WindowWalker::default()),
         Box::new(always_on_top::AlwaysOnTop::default()),
         Box::new(color_picker::ColorPicker::default()),
         Box::new(text_extractor::TextExtractor),

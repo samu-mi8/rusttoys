@@ -8,7 +8,7 @@ mod index;
 pub(crate) mod matcher;
 mod units;
 mod web;
-mod windows;
+pub(crate) mod windows;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -866,7 +866,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 /// Icon of a shell item: `shell:AppsFolder\<app id>` or the path of an executable.
-unsafe fn load_icon(parsing_name: &str, size: i32) -> Option<HBITMAP> {
+pub(crate) unsafe fn load_icon(parsing_name: &str, size: i32) -> Option<HBITMAP> {
     let path = wide(parsing_name);
     let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).ok()?;
     let factory: IShellItemImageFactory = item.cast().ok()?;
@@ -909,7 +909,7 @@ unsafe fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
     size.cx
 }
 
-unsafe fn draw_bitmap(dc: HDC, bmp: HBITMAP, x: i32, y: i32, size: i32) {
+pub(crate) unsafe fn draw_bitmap(dc: HDC, bmp: HBITMAP, x: i32, y: i32, size: i32) {
     let src = CreateCompatibleDC(Some(dc));
     let old = SelectObject(src, bmp.into());
     let mut info = BITMAP::default();
