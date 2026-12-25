@@ -19,6 +19,7 @@ pub mod mouse_jump;
 pub mod plain_paste;
 pub mod power_menu;
 pub mod quick_accent;
+pub mod registry_preview;
 pub mod screen_ruler;
 pub mod text_extractor;
 pub mod text_snippets;
@@ -91,6 +92,7 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(image_resizer::ImageResizer::default()),
         Box::new(power_menu::PowerMenu),
         Box::new(hosts_editor::HostsEditor),
+        Box::new(registry_preview::RegistryPreview),
         Box::new(awake::Awake),
     ]
 }

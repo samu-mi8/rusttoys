@@ -39,6 +39,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Power Menu** | `Win+Ctrl+Alt+P` | Lock, sleep, hibernate, sign out, restart, shut down or turn the screen off, from the keyboard |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
 | **Hosts File Editor** | — | Lists the entries of the `hosts` file: switch them on and off, add, edit, delete; asks for admin rights only to save (from the tray) |
+| **Registry Preview** | — | Explorer context menu "Preview" on `.reg` files (or from the tray): key by key, what importing would add, change or delete compared with the live registry, then import |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
 The **Settings** window (tray icon click, or start `rusttoys.exe` again) lists every
@@ -397,6 +398,40 @@ Type in the box to filter by address, host name or comment; `↑ ↓` select, `E
   prompt): that helper checks the file, makes the backup, replaces `hosts` and exits. The
   rest of RustToys never runs elevated. Windows picks up the change by itself.
 
+### Registry Preview details
+
+While enabled, the module adds "Preview" to the context menu of `.reg` files (per-user,
+under `HKCU\Software\Classes\SystemFileAssociations\.reg\shell`, no admin rights; on
+Windows 11 under "Show more options"); disabling it removes the entry. The tray entry opens
+a file picker, and `--run registry_preview "C:\file.reg"` opens a file directly.
+
+- Reads both dialects: "Windows Registry Editor Version 5.00" (regedit's UTF-16 export) and
+  "REGEDIT4" (ANSI, in the system code page). Keys `[HKEY_...\path]` and deletions
+  `[-HKEY_...]`, values `"name"="text"` (with `\\` and `\"` escapes), `@=` for the default
+  value, `dword:`, `hex:`, `hex(0)`…`hex(b)` (`hex(2)` REG_EXPAND_SZ, `hex(7)` REG_MULTI_SZ,
+  `hex(b)` REG_QWORD…), value deletions `"name"=-`, `\` line continuations, `;` comments,
+  and the root abbreviations HKLM, HKCU, HKCR, HKU, HKCC. Lines it cannot read are listed
+  under **Problems** with their line number and left out; the rest is still shown.
+- The left pane is the tree of keys in the file (a parent that only leads to one key is
+  folded into it), each tagged **new**, **changes**, **same**, **delete**, **replace**
+  (deleted then created again) or **absent** (to delete, but not there). The right pane
+  shows the values of the selected key: **New**, **Changed** (current → after import),
+  **Same**, **Delete** (exists and will be removed) or **Already absent**, with readable
+  data: strings in quotes, numbers in hex and decimal, lists one item per line, binary as a
+  hex dump. A deleted key shows how many subkeys and values it holds now.
+- The comparison follows the file's order like an import does: a later value replaces an
+  earlier one, `[-key]` also wipes whatever the file set below it, and a key created after
+  a deletion starts empty. Strings compare as text (with or without the final NUL), lists
+  as lists, everything else byte for byte. **Only changes** hides keys and values that stay
+  the same. The summary bar counts "N keys, M values: X new, Y changed, Z deleted" (new and
+  deleted include keys).
+- The registry is only read (`KEY_READ`, 64-bit view), on a worker thread, as is the file.
+  **Import** asks first, with the counts, then runs `reg.exe import`: as administrator (one
+  UAC prompt) when the file writes outside HKEY_CURRENT_USER, as you otherwise. The
+  comparison is refreshed afterwards, so it shows what actually changed. **Open in Regedit**
+  points Regedit at the selected key (or its closest existing parent) through its `LastKey`
+  setting and opens a new Regedit window. `F5` refreshes, `Ctrl+O` opens another file.
+
 ### Paste As Plain Text details
 
 The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) and sends
@@ -410,8 +445,8 @@ its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. 
 `text_extractor`, `plain_paste`,
 `screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
 `find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `zoom`, `keyboard_manager`, `power_menu`,
-`hosts_editor`, `file_locksmith` and `image_resizer` (both take a path:
-`--run image_resizer "C:\photo.jpg"`), and `workspaces` (with a name it restores that
+`hosts_editor`, `file_locksmith`, `image_resizer` and `registry_preview` (they take a path:
+`--run image_resizer "C:\photo.jpg"`; without one Registry Preview asks for a file), and `workspaces` (with a name it restores that
 workspace: `--run workspaces "Coding"`; without, it opens the list).
 
 ## Design
@@ -466,6 +501,8 @@ src/
     launcher/        app index, open windows, matcher, calculator, units, web search, UI
     window_walker.rs Alt+Tab with search, on the launcher's window list
     hosts_editor/    window and elevated save; parse.rs: lossless hosts parser
+    registry_preview/ window and import; parse.rs: .reg parser; diff.rs: plan, comparison,
+                     key tree; live.rs: read-only registry access
     window_layouts/  zone geometry, drag tracking and snapping, zones overlay, layout chooser
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
     crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
@@ -598,7 +635,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] **Text snippets**: type an abbreviation (`;mail`) and it expands into a longer text.
 - [x] **Hosts File Editor**: view and toggle entries of the `hosts` file, elevating only to save.
 - [ ] **Environment Variables**: edit user and system variables, with `PATH` as a list.
-- [ ] **Registry Preview**: open a `.reg` file and see, key by key, what it would change
+- [x] **Registry Preview**: open a `.reg` file and see, key by key, what it would change
       before importing it.
 - [x] **Zoom**: magnify the area around the cursor with a hotkey (presentations), through
       the compositor's full-screen magnifier.
