@@ -20,6 +20,7 @@ pub mod plain_paste;
 pub mod power_menu;
 pub mod quick_accent;
 pub mod screen_ruler;
+pub mod shortcut_guide;
 pub mod text_extractor;
 pub mod text_snippets;
 pub mod window_layouts;
@@ -104,6 +105,7 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(image_resizer::ImageResizer::default()),
         Box::new(power_menu::PowerMenu),
         Box::new(hosts_editor::HostsEditor),
+        Box::new(shortcut_guide::ShortcutGuide::default()),
         Box::new(awake::Awake),
     ]
 }

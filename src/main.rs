@@ -52,6 +52,10 @@ const WM_APP_NOTIFY: u32 = WM_APP + 3;
 pub const WM_APP_SETTINGS_CLOSED: u32 = WM_APP + 4;
 /// `lParam` is a `Box<(String, String)>`: a `config.ini` key and its new value.
 const WM_APP_SET_OPTION: u32 = WM_APP + 16;
+/// Posted by the Shortcut Guide (from any thread) to open the guide; the host answers by
+/// calling `shortcut_guide::show` with its slots, so the guide lists the enabled modules
+/// and their configured hotkeys. `wParam` 1: stay up until a key or click (`--run`, tray).
+pub const WM_APP_SHORTCUT_GUIDE: u32 = WM_APP + 0x53;
 
 /// Sent to top-level windows when the accent (DWM colorization) colour changes.
 const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
@@ -368,6 +372,7 @@ impl Host {
                 }
             }
             WM_APP_SETTINGS_CLOSED => self.settings = None,
+            WM_APP_SHORTCUT_GUIDE => modules::shortcut_guide::show(&self.slots, wp.0 != 0),
             // Light/dark mode or accent colour changed in the Windows settings.
             WM_SETTINGCHANGE if is_immersive_color_set(lp) => {
                 if theme::refresh() {
