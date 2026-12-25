@@ -1056,6 +1056,10 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] UI strings in one table, so translations can be added.
 - [x] Release builds on GitHub Releases from CI, and a winget manifest template
       (`packaging/winget/`).
-- [ ] Publish the package to winget-pkgs (needs a license first).
+- [ ] Publish the package to winget-pkgs.
 - [x] Optional crash log, and an About window with the process figures and what each module
       keeps when switched on (exact per-module memory is not measurable in one shared heap).
+
+## License
+
+[MIT](LICENSE)

@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
-# Template: replace {{VERSION}} and {{LICENSE}} before submitting (see README.md in this folder).
+# Template: replace {{VERSION}} before submitting (see README.md in this folder).
 
 PackageIdentifier: samu-mi8.RustToys
 PackageVersion: '{{VERSION}}'
@@ -9,8 +9,7 @@ PublisherUrl: https://github.com/samu-mi8
 PublisherSupportUrl: https://github.com/samu-mi8/rusttoys/issues
 PackageName: RustToys
 PackageUrl: https://github.com/samu-mi8/rusttoys
-# SPDX identifier of the license chosen for the repository, e.g. MIT.
-License: '{{LICENSE}}'
+License: MIT
 LicenseUrl: https://github.com/samu-mi8/rusttoys/blob/main/LICENSE
 ShortDescription: A lightweight PowerToys-style suite for Windows in one native process, zero idle CPU.
 Description: |-

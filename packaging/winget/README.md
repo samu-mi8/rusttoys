@@ -19,10 +19,7 @@ puts it on `PATH` as the `rusttoys` command.
 | `{{VERSION}}` | version without the `v`, e.g. `0.6.0` (must match the release tag `v0.6.0`) |
 | `{{SHA256}}` | SHA256 of `rusttoys.exe`, from the release notes or `SHA256SUMS.txt` |
 | `{{RELEASE_DATE}}` | release date, `YYYY-MM-DD` |
-| `{{LICENSE}}` | SPDX identifier of the repository license, e.g. `MIT` |
-
-The repository has no `LICENSE` file yet. winget requires the `License` field, so choose a
-license and add the file before the first submission.
+The license is already filled in: RustToys is MIT licensed (see `LICENSE`).
 
 ## Submitting
 

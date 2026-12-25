@@ -3,6 +3,7 @@ name = "rusttoys"
 version = "0.7.0"
 edition = "2021"
 description = "A lightweight PowerToys-style suite for Windows: one native process, zero idle CPU."
+license = "MIT"
 publish = false
 
 # Needed by `#[implement]` (COM objects written in Rust), which refers to it by name.
