@@ -6,7 +6,7 @@
 mod calc;
 mod index;
 pub(crate) mod matcher;
-mod windows;
+pub(crate) mod windows;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
