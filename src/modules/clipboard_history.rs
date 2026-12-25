@@ -190,6 +190,13 @@ impl Module for ClipboardHistory {
         }
         self.state = State::new(settings);
     }
+    /// Updates the running module in place, so the history in memory survives.
+    fn reconfigure(&mut self, cfg: &Config) {
+        match &mut self.state {
+            Some(state) => state.reconfigure(Settings::read(cfg)),
+            None => self.enable(cfg),
+        }
+    }
     fn disable(&mut self) {
         self.state = None; // Drop removes the listener and destroys the windows
     }
@@ -811,6 +818,38 @@ impl State {
         let items = self.history.snapshot(self.persist_recent);
         if store::save(path, &items).is_err() {
             warn_store_once("The clipboard history could not be saved to disk.");
+        }
+    }
+
+    /// Applies changed options without losing the entries in memory: limits trim the
+    /// list, exclusions apply from the next copy, and switching persistence on writes the
+    /// file soon while switching it off deletes it.
+    fn reconfigure(&mut self, settings: Settings) {
+        self.history.max_items = settings.max_items;
+        self.history.max_images = settings.max_images;
+        self.history.trim();
+        self.exclude = settings.exclude;
+        self.persist_recent = settings.persist_recent;
+        if settings.persist {
+            if self.store.is_none() {
+                self.store = Some(store::path());
+            }
+            // Limits or `persist_recent` may change what the file holds.
+            self.changed(true);
+        } else {
+            unsafe {
+                let _ = KillTimer(Some(self.listener), SAVE_TIMER);
+            }
+            self.dirty = false;
+            self.store = None;
+            store::remove(&store::path());
+        }
+        if self.is_open() {
+            // Indices into the list may have changed.
+            self.filter();
+        } else {
+            self.confirm = None;
+            self.visible.clear();
         }
     }
 
