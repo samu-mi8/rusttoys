@@ -26,7 +26,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Screen Ruler** | `Win+Alt+M` | Measures on screen in pixels or DIPs: hover to find the edges around the cursor, drag for a box, `S` for the spacing around an object, `P` pins a guide |
 | **Crop And Lock** | `Win+Alt+T` | Crops part of the active window into a small live copy that stays on top |
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
-| **Clipboard History** | `Win+Alt+V` | Remembers the last texts you copied (in memory only) and pastes any of them again |
+| **Clipboard History** | `Win+Alt+V` | Remembers the texts and images you copied, with pins, and pastes any of them again |
 | **Text Snippets** | — | Type an abbreviation (`;mail`) and it becomes a longer text, in any app *(off by default)* |
 | **Quick Accent** | — | Hold a letter and tap `Space` to pick `è é ê ë…`, or a symbol key for `– « € …` *(off by default)* |
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
@@ -265,15 +265,41 @@ per-app rules that hook is not installed. Keys RustToys sends are marked, so rul
 ### Clipboard History details
 
 While enabled, the module is told about every clipboard change by Windows
-(`AddClipboardFormatListener`: no polling) and keeps the last 30 texts **in memory only**:
-nothing is written to disk, and switching the module off forgets them. Copying a text that
-is already in the list moves it to the top. Content that password managers mark as private
-(`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`) is
-never recorded.
+(`AddClipboardFormatListener`: no polling) and keeps the last 30 texts (`max_items`) and
+5 images (`max_images`, `0` turns images off) **in memory**. Copying something that is
+already in the list moves it to the top. Switching the module off forgets everything that
+is not saved (see persistence below).
 
 The hotkey opens the list next to the text caret (or the mouse, in apps without a Win32
 caret): type to filter, `↑ ↓` to choose, `Enter` or a click pastes into the window that was
-active, `Del` forgets an entry, `Esc` clears the filter and then closes.
+active, `Esc` clears the filter and then closes.
+
+- **Pins.** `Ctrl+P` (or the pin icon at the right of the row under the mouse) pins or
+  unpins an entry. Pinned entries sit at the top in their own group, are never evicted by
+  `max_items`/`max_images`, and survive `Ctrl+Del`, which forgets every entry that is not
+  pinned. `Del` forgets the selected entry; for a pinned one it asks first (press `Del`
+  again to confirm, any other key keeps it).
+- **Images.** Bitmaps copied as `CF_DIB`/`CF_DIBV5` are kept (up to 32 MB each) and shown
+  with a thumbnail, scaled once with GDI's HALFTONE filter and cached. Pasting puts the
+  image back as `CF_DIB`, plus `CF_DIBV5` when it was copied that way (keeps transparency).
+  Filter with `image` or the size, e.g. `image 1920x1080`. Text wins when a copy has both.
+- **Privacy.** Content that its source marks as private
+  (`ExcludeClipboardContentFromMonitorProcessing`, `Clipboard Viewer Ignore`,
+  `CanIncludeInClipboardHistory = 0`) is never recorded, text or image. On top of that,
+  nothing is recorded from the programs listed in `exclude` (exe file names, separated by
+  `;`, case-insensitive), identified as the process that owns the clipboard
+  (`GetClipboardOwner`), or the foreground window when the content has no owner. The
+  default list covers KeePass, KeePassXC, 1Password and Bitwarden; set `exclude =` to
+  empty to turn it off.
+- **Persistence** (off by default). With `persist = true`, pinned **texts** are saved to
+  `%APPDATA%\RustToys\clipboard.bin` and come back when the module starts; with
+  `persist_recent = true` the other texts are saved too. The file is encrypted with Windows
+  DPAPI (`CryptProtectData`, current-user scope, with an application entropy value), so
+  only your Windows account on this PC can read it and any change to it makes it
+  unreadable; a file that cannot be read is ignored (one notification) and replaced at the
+  next save. Saving happens about 1.5 s after the last change (one-shot timer) and when the
+  module stops. **Images are never written to disk.** Setting `persist = false` deletes the
+  file the next time the module starts (Reload settings, or switching it off and on).
 
 ### Text Snippets details
 
@@ -629,6 +655,7 @@ src/
     window_walker.rs Alt+Tab with search, on the launcher's window list
     hosts_editor/    window and elevated save; parse.rs: lossless hosts parser
     window_layouts/  zone geometry, drag tracking and snapping, zones overlay, layout chooser
+    clipboard_history/ dib.rs images, owner.rs per-app exclusions, store.rs DPAPI file
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
     crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
@@ -711,6 +738,14 @@ lines = keep
 
 [clipboard_history]
 max_items = 30
+; 0 turns images off; images over 32 MB are skipped
+max_images = 5
+; programs whose copies are never recorded (exe names, case-insensitive)
+exclude = KeePass.exe; KeePassXC.exe; 1Password.exe; Bitwarden.exe
+; save pinned texts, DPAPI-encrypted, in %APPDATA%\RustToys\clipboard.bin (never images)
+persist = false
+; with persist, also save the texts that are not pinned
+persist_recent = false
 
 [mouse_highlighter]
 radius = 22
@@ -808,7 +843,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 
 ### Improvements to existing modules
 
-- [ ] Clipboard History: pinned entries, images, optional encrypted persistence across
+- [x] Clipboard History: pinned entries, images, optional encrypted persistence across
       restarts, per-app exclusions.
 - [x] Image Resizer: custom size and format conversion in the window, all frames of
       animated GIFs, JPEG quality setting.
