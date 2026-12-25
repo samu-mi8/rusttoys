@@ -30,6 +30,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
 | **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue) |
 | **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
+| **Zoom** | `Win+Shift+Z` | Magnifies the screen around the cursor for presentations; wheel or `+`/`-` change the level |
 | **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), rules in `config.ini` |
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
@@ -153,6 +154,21 @@ The hotkey shows the whole desktop, every monitor outlined, in a picture half th
 the current monitor and centred on the cursor. Click a spot and the cursor jumps there;
 `Esc`, a right click or clicking elsewhere closes it. Handy on big or multiple monitors.
 
+### Zoom details
+
+The hotkey magnifies the screen around the cursor (`zoom.level`, 2× by default); the mouse
+wheel or `+`/`-` change the level between 1.25× and 8× in steps of `zoom.step` (0.5), and
+`Esc` or the hotkey again restore the normal view. The next zoom starts at the last level
+used. The view follows the mouse proportionally: the pointer stays where it really is on
+the monitor, so every corner can be reached and clicks land where you see them. The
+screen stays live (videos play, typing shows up) and the wheel zooms instead of scrolling.
+
+Zooming uses the Windows full-screen magnifier (`MagSetFullscreenTransform`): the
+compositor scales the screen, so RustToys draws nothing and has no window or timer; the
+mouse and keyboard hooks exist only while zoomed. The transform covers the whole desktop,
+so with several monitors all of them are magnified, aimed at the one under the cursor.
+It cannot run while the Windows Magnifier is on, and pen and touch input are not remapped.
+
 ### Mouse Highlighter details
 
 The hotkey switches highlighting on (a white blip under the cursor confirms it) and off.
@@ -198,7 +214,7 @@ The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) 
 its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
 `launcher`, `always_on_top`, `color_picker`, `text_extractor`, `plain_paste`,
 `screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
-`find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `keyboard_manager`, `file_locksmith` and
+`find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `zoom`, `keyboard_manager`, `file_locksmith` and
 `image_resizer` (both take a path: `--run image_resizer "C:\photo.jpg"`).
 
 ## Design
@@ -237,7 +253,7 @@ src/
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
     crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
-    keyboard_manager.rs file_locksmith.rs image_resizer.rs awake.rs
+    keyboard_manager.rs file_locksmith.rs image_resizer.rs awake.rs zoom.rs
 ```
 
 ### Adding a module
@@ -279,6 +295,12 @@ delay_ms = 250
 
 [keyboard_manager]
 remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4
+
+[zoom]
+; starting magnification, 1.25-8
+level = 2.0
+; change per wheel notch or +/- press
+step = 0.5
 
 [image_resizer]
 presets = Small 854x480; Medium 1366x768; Large 1920x1080; Phone 320x568; Half 50%
@@ -328,7 +350,8 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] **Environment Variables**: edit user and system variables, with `PATH` as a list.
 - [ ] **Registry Preview**: open a `.reg` file and see, key by key, what it would change
       before importing it.
-- [ ] **Zoom**: magnify the area around the cursor while a hotkey is held (presentations).
+- [x] **Zoom**: magnify the area around the cursor with a hotkey (presentations), through
+      the compositor's full-screen magnifier.
 - [ ] **Window walker**: `Alt+Tab` replacement with search, built on the Launcher's window
       list.
 - [ ] **Power menu**: one hotkey for lock, sleep, restart, shut down and turning the screen
