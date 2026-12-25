@@ -25,6 +25,7 @@ pub mod text_snippets;
 pub mod window_walker;
 pub mod zoom;
 pub mod workspaces;
+pub mod window_layouts;
 
 use crate::config::Config;
 
@@ -71,6 +72,7 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(launcher::LauncherModule::default()),
         Box::new(window_walker::WindowWalker::default()),
         Box::new(always_on_top::AlwaysOnTop::default()),
+        Box::new(window_layouts::WindowLayouts::default()),
         Box::new(color_picker::ColorPicker::default()),
         Box::new(text_extractor::TextExtractor),
         Box::new(screen_ruler::ScreenRuler::default()),

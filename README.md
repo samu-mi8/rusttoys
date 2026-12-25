@@ -20,6 +20,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator and unit conversion, `> command` runner, `? web search` |
 | **Window Walker** | `Win+Ctrl+W` | `Alt+Tab` with search: type part of a title or program name, `Enter` switches, `Ctrl+W` closes the window |
 | **Always On Top** | `Win+Ctrl+T` | Pins the active window above all others and outlines it; press again to unpin |
+| **Window Layouts** | `Win+Shift+Backquote` | Drag a window with `Shift` held to snap it into a zone of its monitor's layout; the hotkey picks the layout |
 | **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX, RGB, HSL, HSV, CSS); remembers the last 10 |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
 | **Screen Ruler** | `Win+Alt+M` | Measures on screen in pixels: hover to find the edges around the cursor, drag for a box |
@@ -89,6 +90,33 @@ hotkey + `Enter` goes back to the previous window.
 
 It does not take over `Alt+Tab`; pick any other combination in the Settings window.
 Nothing runs while the list is hidden: the window list is read when it opens.
+
+### Window Layouts details
+
+Every monitor has a layout of zones: **2 columns**, **3 columns**, **2 rows**, a **2 × 2 grid**,
+a **priority grid** (a wide centre column with a narrow one on each side, the default) or a
+**custom** one from `config.ini`. The hotkey shows them as thumbnails for the monitor under
+the cursor: click one and it becomes that monitor's layout (remembered per monitor, by its
+model and connection, in `config.ini` as `layout_<monitor> = <layout>`).
+
+- Drag a window by its title bar and hold `Shift`: the zones appear over the monitor under
+  the cursor, the one under the cursor lit. Drop it with `Shift` still held and its visible
+  frame fills that zone (the invisible resize borders Windows adds are compensated, and a
+  maximized window is restored first). Releasing `Shift` before dropping is a normal move.
+- `Ctrl+Shift` spans: the window covers every zone from the one where `Ctrl` was pressed to
+  the one under the cursor.
+- `Win+Ctrl+Alt+Left/Right` move the active window to the previous or next zone of its
+  monitor, wrapping around (registered only if no other program holds them;
+  `move_hotkeys = false` turns them off).
+- A custom layout is written as relative sizes: `cols 30 40 30`, `rows 60 40`, or both for a
+  grid (`cols 50 50 rows 70 30`). `spacing` is the gap around and between zones, in pixels at
+  100% scaling.
+
+While enabled the module holds only a WinEvent hook told by Windows when a window starts and
+stops moving. During a drag it follows that window (`EVENT_OBJECT_LOCATIONCHANGE`, for that
+window's thread only), re-reads `Shift`/`Ctrl` every 50 ms and shows the overlay; all of
+that goes away when the drag ends. Windows of programs running as administrator cannot be
+moved unless RustToys runs as administrator too.
 
 ### Color Picker details
 
@@ -378,7 +406,8 @@ The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) 
 
 `rusttoys.exe --run <module> [argument]` activates a module in the running instance, as
 its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
-`launcher`, `window_walker`, `always_on_top`, `color_picker`, `text_extractor`, `plain_paste`,
+`launcher`, `window_walker`, `always_on_top`, `window_layouts`, `color_picker`,
+`text_extractor`, `plain_paste`,
 `screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
 `find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `zoom`, `keyboard_manager`, `power_menu`,
 `hosts_editor`, `file_locksmith` and `image_resizer` (both take a path:
@@ -437,6 +466,7 @@ src/
     launcher/        app index, open windows, matcher, calculator, units, web search, UI
     window_walker.rs Alt+Tab with search, on the launcher's window list
     hosts_editor/    window and elevated save; parse.rs: lossless hosts parser
+    window_layouts/  zone geometry, drag tracking and snapping, zones overlay, layout chooser
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
     crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
@@ -469,6 +499,17 @@ search_url = https://duckduckgo.com/?q={query}
 [window_walker]
 hotkey = Win+Ctrl+W
 max_rows = 8
+
+[window_layouts]
+; two_columns, three_columns, two_rows, grid, priority_grid or custom
+default_layout = priority_grid
+; pixels at 100% scaling, around and between zones
+spacing = 8
+custom = cols 30 40 30
+; Win+Ctrl+Alt+Left/Right
+move_hotkeys = true
+; written by the layout chooser, one per monitor
+layout_gsm5b7f_uid4352 = three_columns
 
 [color_picker]
 ; hex, rgb, css, hsl or hsv
@@ -537,8 +578,9 @@ OneDrive with `CARGO_TARGET_DIR`.
 
 ### New modules
 
-- [ ] **Window layouts** (FancyZones-like): drag a window with `Shift` held onto a zone of a
-      per-monitor grid; layouts edited in a small GDI editor.
+- [x] **Window layouts** (FancyZones-like): drag a window with `Shift` held onto a zone of a
+      per-monitor layout, chosen from templates in a small GDI chooser or written as
+      fractions in `config.ini`.
 - [x] **Keyboard Manager**: remap a key or a shortcut to another (`CapsLock` → `Esc`), on a
       dedicated hook thread so a busy UI never delays typing.
 - [ ] **Peek**: `Ctrl+Space` on a file in Explorer previews it (images, text, PDF through the
@@ -582,6 +624,8 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] Text Snippets: per-app snippets, an editor in the Settings window.
 - [ ] Quick Accent: a configurable activation key.
 - [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
+- [ ] Window Layouts: a graphical zone editor, restoring a window's size when it is dragged
+      out of a zone, moving to the next monitor after the last zone.
 - [ ] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
       used, opacity and click-through for the copy.
 
