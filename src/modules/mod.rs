@@ -17,6 +17,7 @@ pub mod keyboard_manager;
 pub mod launcher;
 pub mod mouse_highlighter;
 pub mod mouse_jump;
+pub mod new_plus;
 pub mod peek;
 pub mod plain_paste;
 pub mod power_menu;
@@ -115,6 +116,7 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(keyboard_manager::KeyboardManager::default()),
         Box::new(file_locksmith::FileLocksmith),
         Box::new(image_resizer::ImageResizer::default()),
+        Box::new(new_plus::NewPlus::default()),
         Box::new(peek::Peek::default()),
         Box::new(power_menu::PowerMenu),
         Box::new(hosts_editor::HostsEditor),
