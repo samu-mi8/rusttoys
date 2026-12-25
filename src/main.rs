@@ -367,6 +367,10 @@ impl Host {
                     false,
                 ),
                 Some(_) => continue,
+                None if slot.module.tray_action() && slot.enabled => {
+                    MenuEntry::item(CMD_ACTIVATE + i, slot.module.name(), false)
+                }
+                None if slot.module.tray_action() => continue,
                 None => MenuEntry::item(CMD_TOGGLE + i, slot.module.name(), slot.enabled),
             });
         }
@@ -431,6 +435,15 @@ fn main() {
         // `--run <module> [arg]` activates a module (for Stream Deck, AutoHotkey, shortcuts,
         // Explorer's context menu...).
         let args: Vec<String> = std::env::args().collect();
+
+        // `--hosts-save <file>`: the elevated helper of the Hosts File Editor. It does its
+        // one job and exits, before the single-instance logic and without any window.
+        if let [_, flag, file] = args.as_slice() {
+            if flag == "--hosts-save" {
+                std::process::exit(modules::hosts_editor::save_from_temp(file));
+            }
+        }
+
         let run = match args.get(1).map(String::as_str) {
             Some("--run") => args.get(2).cloned(),
             _ => None,
