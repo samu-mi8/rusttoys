@@ -20,7 +20,7 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # MSVC target, the runner default; see ci.yml for the reasoning.
       - name: Install Rust (stable, MSVC)
@@ -76,7 +76,7 @@ jobs:
           Set-Content -Encoding utf8 $dist/body.md $body
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: RustToys ${{ steps.version.outputs.version }}
           body_path: dist/body.md
