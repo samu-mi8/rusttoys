@@ -2,12 +2,15 @@
 //! column...). Drag a window with `Shift` held and the zones appear over the monitor
 //! under the cursor; drop it and it fills the zone under the cursor. `Ctrl+Shift` spans
 //! from the zone where `Ctrl` was pressed to the current one. `Win+Ctrl+Alt+Left/Right`
-//! move the active window to the previous or next zone of its monitor.
+//! move the active window to the previous or next zone, on to the next monitor past the
+//! last zone. A snapped window dragged out of its zone gets back the size it had before.
 //!
 //! While enabled the module holds one WinEvent hook for the start and end of window
 //! moves (no polling). Only during a drag does it follow the dragged window
 //! (`EVENT_OBJECT_LOCATIONCHANGE`, scoped to that window's thread), re-read `Shift` and
 //! `Ctrl` on a short timer, and show the overlay; all of them go when the drag ends.
+//! The sizes of snapped windows are kept in a small map, with a WinEvent hook for
+//! window destruction only while the map has entries.
 //! The module hotkey opens a chooser of layouts for the monitor under the cursor; the
 //! choice is stored per monitor in `config.ini`.
 
@@ -18,12 +21,12 @@ mod zones;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayDevicesW, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, DISPLAY_DEVICEW, HMONITOR,
-    MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
+    EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow,
+    DISPLAY_DEVICEW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -35,10 +38,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsZoomed, KillTimer,
-    RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, EDD_GET_DEVICE_INTERFACE_NAME,
-    EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GWL_STYLE,
-    HWND_MESSAGE, OBJID_WINDOW, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_RESTORE, WINDOW_EX_STYLE,
+    GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowArranged, IsZoomed, KillTimer, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
+    CHILDID_SELF, EDD_GET_DEVICE_INTERFACE_NAME, EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, GWL_STYLE, HWND_MESSAGE, OBJID_WINDOW,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_RESTORE, WINDOWPLACEMENT, WINDOW_EX_STYLE,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_HOTKEY, WNDCLASSEXW, WS_CHILD, WS_POPUP,
     WS_THICKFRAME,
 };
@@ -163,6 +167,17 @@ struct Drag {
     span_from: Option<usize>,
     /// What a drop now would fill.
     target: Option<RECT>,
+    /// The window sat in the zone it was snapped to when the drag started.
+    was_snapped: bool,
+}
+
+/// A window this module snapped.
+struct Snapped {
+    /// Its whole window size before the first snap, given back when it leaves the zone.
+    size: (i32, i32),
+    /// Its visible frame right after the last snap: while it still matches, the window
+    /// is in its zone.
+    frame: RECT,
 }
 
 struct State {
@@ -171,6 +186,10 @@ struct State {
     drag: Option<Drag>,
     /// Receives `Win+Ctrl+Alt+Left/Right` (only when they could be registered).
     keys: Option<HWND>,
+    /// Snapped windows by handle.
+    snapped: HashMap<isize, Snapped>,
+    /// Tells when a window is destroyed, so `snapped` forgets it; only while it has entries.
+    destroy_hook: Option<HWINEVENTHOOK>,
 }
 
 /// Callbacks have no user data, so they find the state through this pointer (set while
@@ -195,8 +214,12 @@ impl Module for WindowLayouts {
     fn glyph(&self) -> char {
         '\u{F0E2}' // GridView
     }
+    /// `Win+Ctrl+Alt+Z` ("zones"): letters exist on every keyboard layout (the backquote
+    /// key of the old `Win+Shift+Backquote` does not, on the Italian one), it sits with the
+    /// `Win+Ctrl+Alt+Left/Right` zone moves, and Windows uses no `Win+Ctrl+Alt+letter`.
+    /// `L` is avoided: any combination with `Win+L` locks the PC.
     fn default_hotkey(&self) -> Option<&'static str> {
-        Some("Win+Shift+Backquote")
+        Some("Win+Ctrl+Alt+Z")
     }
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("window_layouts.default_layout", Template::PriorityGrid.id());
@@ -276,6 +299,8 @@ impl Module for WindowLayouts {
             hook: None,
             drag: None,
             keys: None,
+            snapped: HashMap::new(),
+            destroy_hook: None,
         });
         unsafe {
             let hook = SetWinEventHook(
@@ -299,7 +324,11 @@ impl Module for WindowLayouts {
         chooser::close();
         if let Some(state) = &mut self.state {
             end_drag(state);
-            if let Some(hook) = state.hook.take() {
+            state.snapped.clear();
+            for hook in [state.hook.take(), state.destroy_hook.take()]
+                .into_iter()
+                .flatten()
+            {
                 unsafe {
                     let _ = UnhookWinEvent(hook);
                 }
@@ -427,6 +456,128 @@ fn snap(hwnd: HWND, target: RECT) {
 }
 
 // ---------------------------------------------------------------------------
+// Remembering the size of snapped windows
+
+/// How far (in pixels) a frame may be from where it was snapped and still count as in
+/// its zone.
+const SNAP_TOLERANCE: i32 = 2;
+
+/// The whole window size, or for a maximized or minimized window its restored size.
+fn normal_size(hwnd: HWND) -> Option<(i32, i32)> {
+    let r = unsafe {
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            let mut wp = WINDOWPLACEMENT {
+                length: size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            GetWindowPlacement(hwnd, &mut wp).ok()?;
+            wp.rcNormalPosition
+        } else {
+            window_rect(hwnd)?
+        }
+    };
+    (r.right > r.left && r.bottom > r.top).then_some((r.right - r.left, r.bottom - r.top))
+}
+
+/// Whether `hwnd` still has the size this module last snapped it to. Only the size is
+/// compared: the window may already be moving when the start of a drag is reported.
+fn is_snapped(state: &State, hwnd: HWND) -> bool {
+    let Some(s) = state.snapped.get(&(hwnd.0 as isize)) else {
+        return false;
+    };
+    unsafe {
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return false;
+        }
+    }
+    frame_of(hwnd).is_some_and(|f| {
+        let dw = (f.right - f.left) - (s.frame.right - s.frame.left);
+        let dh = (f.bottom - f.top) - (s.frame.bottom - s.frame.top);
+        dw.abs() <= SNAP_TOLERANCE && dh.abs() <= SNAP_TOLERANCE
+    })
+}
+
+fn forget(state: &mut State, hwnd: HWND) {
+    state.snapped.remove(&(hwnd.0 as isize));
+    if state.snapped.is_empty() {
+        if let Some(hook) = state.destroy_hook.take() {
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+            }
+        }
+    }
+}
+
+/// Snaps `hwnd` into `target`, remembering the size it had before. A window moving from
+/// its zone to another (`in_zone`) keeps the size from before its first snap.
+fn snap_remembering(state: &mut State, hwnd: HWND, target: RECT, in_zone: bool) {
+    let key = hwnd.0 as isize;
+    let before = if in_zone {
+        state.snapped.get(&key).map(|s| s.size)
+    } else {
+        None
+    }
+    .or_else(|| normal_size(hwnd));
+    snap(hwnd, target);
+    match (before, frame_of(hwnd)) {
+        (Some(size), Some(frame)) => {
+            state.snapped.insert(key, Snapped { size, frame });
+            if state.destroy_hook.is_none() {
+                let hook = unsafe {
+                    SetWinEventHook(
+                        EVENT_OBJECT_DESTROY,
+                        EVENT_OBJECT_DESTROY,
+                        None,
+                        Some(on_win_event),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                };
+                state.destroy_hook = (!hook.is_invalid()).then_some(hook);
+            }
+        }
+        _ => forget(state, hwnd),
+    }
+}
+
+/// A snapped window was dropped outside any zone: it gets back its size from before the
+/// snap, with the title bar still under the cursor. Nothing happens if it did not
+/// actually move (a click on the title bar), or if it was maximized or arranged by
+/// Windows Snap meanwhile.
+fn restore_size(state: &mut State, hwnd: HWND) {
+    let Some(s) = state.snapped.get(&(hwnd.0 as isize)) else {
+        return;
+    };
+    let size = s.size;
+    let (Some(window), Some(frame)) = (window_rect(hwnd), frame_of(hwnd)) else {
+        forget(state, hwnd);
+        return;
+    };
+    if zones::near(&frame, &s.frame, SNAP_TOLERANCE) {
+        return; // still in its zone
+    }
+    forget(state, hwnd);
+    unsafe {
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() || IsWindowArranged(hwnd).as_bool() {
+            return;
+        }
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let r = zones::restored_rect(window, size, pt.x);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Dragging
 
 unsafe extern "system" fn on_win_event(
@@ -434,7 +585,7 @@ unsafe extern "system" fn on_win_event(
     event: u32,
     hwnd: HWND,
     id_object: i32,
-    _id_child: i32,
+    id_child: i32,
     _thread: u32,
     _time: u32,
 ) {
@@ -445,16 +596,27 @@ unsafe extern "system" fn on_win_event(
         return;
     };
     match event {
+        EVENT_OBJECT_DESTROY => {
+            if id_child == CHILDID_SELF as i32 && state.snapped.contains_key(&(hwnd.0 as isize)) {
+                forget(state, hwnd);
+            }
+        }
         EVENT_SYSTEM_MOVESIZESTART => start_drag(state, hwnd),
         EVENT_SYSTEM_MOVESIZEEND => {
             if state.drag.as_ref().is_some_and(|d| d.window == hwnd) {
                 update_drag(state);
-                let target = state.drag.as_ref().and_then(|d| d.target);
+                let (target, was_snapped) = state
+                    .drag
+                    .as_ref()
+                    .map(|d| (d.target, d.was_snapped))
+                    .unwrap_or_default();
                 // Everything is released before moving the window, so events that
                 // arrive while it moves find no drag.
                 end_drag(state);
-                if let Some(target) = target {
-                    snap(hwnd, target);
+                match target {
+                    Some(target) => snap_remembering(state, hwnd, target, was_snapped),
+                    None if was_snapped => restore_size(state, hwnd),
+                    None => {}
                 }
             }
         }
@@ -492,6 +654,10 @@ fn start_drag(state: &mut State, hwnd: HWND) {
         if resizing {
             return;
         }
+        let was_snapped = is_snapped(state, hwnd);
+        if !was_snapped {
+            forget(state, hwnd); // moved or resized some other way since
+        }
         let mut pid = 0;
         let thread = GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let hook = SetWinEventHook(
@@ -512,6 +678,7 @@ fn start_drag(state: &mut State, hwnd: HWND) {
             monitor: None,
             span_from: None,
             target: None,
+            was_snapped,
         });
     }
     update_drag(state);
@@ -639,26 +806,46 @@ fn register_move_hotkeys() -> Option<HWND> {
     }
 }
 
-/// Moves the active window to the next (or previous) zone of its monitor.
+/// Every monitor, left to right (then top to bottom).
+fn monitors() -> Vec<Monitor> {
+    unsafe extern "system" fn add(handle: HMONITOR, _dc: HDC, _rect: *mut RECT, data: LPARAM) -> BOOL {
+        (*(data.0 as *mut Vec<HMONITOR>)).push(handle);
+        true.into()
+    }
+    let mut handles: Vec<HMONITOR> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(add), LPARAM(&mut handles as *mut _ as isize));
+    }
+    let mut list: Vec<Monitor> = handles.into_iter().filter_map(monitor).collect();
+    list.sort_by_key(|m| (m.work.left, m.work.top));
+    list
+}
+
+/// Moves the active window to the next (or previous) zone of its monitor; past the last
+/// (first) zone, to the first (last) zone of the next (previous) monitor.
 fn move_active(forward: bool) {
-    let Some(state) = (unsafe { STATE.load(Ordering::Relaxed).as_ref() }) else {
+    let Some(state) = (unsafe { STATE.load(Ordering::Relaxed).as_mut() }) else {
         return;
     };
     let hwnd = unsafe { GetForegroundWindow() };
     if !snappable(hwnd) {
         return;
     }
-    let Some(m) = monitor(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }) else {
+    let here = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let all = monitors();
+    let Some(index) = all.iter().position(|m| m.handle == here) else {
         return;
     };
-    let rects = state.options.zones_for(&m);
+    let rects: Vec<Vec<RECT>> = all.iter().map(|m| state.options.zones_for(m)).collect();
     let current = if unsafe { IsZoomed(hwnd).as_bool() } {
         None
     } else {
-        frame_of(hwnd).and_then(|f| zones::current_zone(&rects, f))
+        frame_of(hwnd).and_then(|f| zones::current_zone(&rects[index], f))
     };
-    if let Some(i) = zones::step(rects.len(), current, forward) {
-        snap(hwnd, rects[i]);
+    let counts: Vec<usize> = rects.iter().map(Vec::len).collect();
+    if let Some((m, z)) = zones::walk(&counts, index, current, forward) {
+        let in_zone = current.is_some() && is_snapped(state, hwnd);
+        snap_remembering(state, hwnd, rects[m][z], in_zone);
     }
 }
 

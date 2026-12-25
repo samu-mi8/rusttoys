@@ -20,10 +20,10 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator and unit conversion, `> command` runner, `? web search` |
 | **Window Walker** | `Win+Ctrl+W` | `Alt+Tab` with search: type part of a title or program name, `Enter` switches, `Ctrl+W` closes the window |
 | **Always On Top** | `Win+Ctrl+T` | Pins the active window above all others and outlines it; press again to unpin |
-| **Window Layouts** | `Win+Shift+Backquote` | Drag a window with `Shift` held to snap it into a zone of its monitor's layout; the hotkey picks the layout |
+| **Window Layouts** | `Win+Ctrl+Alt+Z` | Drag a window with `Shift` held to snap it into a zone of its monitor's layout; the hotkey picks the layout |
 | **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX, RGB, HSL, HSV, CSS); remembers the last 10 |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
-| **Screen Ruler** | `Win+Alt+M` | Measures on screen in pixels: hover to find the edges around the cursor, drag for a box |
+| **Screen Ruler** | `Win+Alt+M` | Measures on screen in pixels or DIPs: hover to find the edges around the cursor, drag for a box, `S` for the spacing around an object, `P` pins a guide |
 | **Crop And Lock** | `Win+Alt+T` | Crops part of the active window into a small live copy that stays on top |
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
 | **Clipboard History** | `Win+Alt+V` | Remembers the last texts you copied (in memory only) and pastes any of them again |
@@ -126,8 +126,21 @@ model and connection, in `config.ini` as `layout_<monitor> = <layout>`).
 - `Ctrl+Shift` spans: the window covers every zone from the one where `Ctrl` was pressed to
   the one under the cursor.
 - `Win+Ctrl+Alt+Left/Right` move the active window to the previous or next zone of its
-  monitor, wrapping around (registered only if no other program holds them;
-  `move_hotkeys = false` turns them off).
+  monitor; past the last zone `Right` goes on to the first zone of the next monitor (left
+  to right), and `Left` before the first zone to the last zone of the previous one,
+  wrapping around (with one monitor, around its zones). Registered only if no other
+  program holds them; `move_hotkeys = false` turns them off.
+- A window remembers the size it had before it was first snapped (moving it from zone to
+  zone keeps that size). Drag it out of its zone and drop it outside any zone, and it gets
+  that size back, with the title bar still under the cursor. A click on the title bar
+  without moving, maximizing, or Windows Snap leave it alone. The sizes are kept in memory
+  for windows that are still open (a WinEvent hook for window destruction exists only
+  while some are remembered) and are forgotten when the module is switched off.
+- The hotkey is `Win+Ctrl+Alt+Z` ("zones"): a letter exists on every keyboard layout, while
+  the backquote of the old default `Win+Shift+Backquote` (PowerToys') is missing on the
+  Italian one; it sits with the `Win+Ctrl+Alt+Left/Right` moves, and Windows uses no
+  `Win+Ctrl+Alt+letter` combination (`Win+Shift+letter` is crowded: `S`, `M`, `R`...; any
+  combination with `Win+L` locks the PC). A hotkey already saved in `config.ini` is kept.
 - A custom layout is written as relative sizes: `cols 30 40 30`, `rows 60 40`, or both for a
   grid (`cols 50 50 rows 70 30`). `spacing` is the gap around and between zones, in pixels at
   100% scaling.
@@ -154,6 +167,31 @@ forgets them) and shown as a strip of swatches under the magnifier, newest on th
 moving the mouse goes back to the colour under the cursor. `1`-`9` and `0` copy a swatch
 straight away.
 
+### Text Extractor details
+
+The hotkey freezes every monitor; drag over the text and it lands in the clipboard. `Esc`, a
+right click or the hotkey again cancel. Recognition uses the OCR engine built into Windows,
+on a worker thread, so nothing leaves the PC.
+
+- `text_extractor.language` picks the OCR language: `auto` (default) uses your Windows
+  profile languages, or write a tag such as `it-IT` or `en-US`. A language whose OCR is not
+  installed is reported in a notification and `auto` is used instead.
+- While selecting, `L` cycles `auto` and every installed OCR language; the hint at the top
+  shows the current one. The choice lasts until RustToys restarts or settings are reloaded.
+- `text_extractor.lines`: `keep` (default) copies the lines as recognised; `join` merges
+  them into paragraphs (a new paragraph where the gap between lines is wider than usual)
+  and rejoins words split across lines (`exam-` + `ple` → `example` when the next line
+  starts lowercase; `Jean-` + `Paul` keeps the hyphen).
+
+To add an OCR language, add the language in Windows Settings → Time & language → Language &
+region (its "Optical character recognition" feature comes with it), or only the OCR part,
+from an administrator PowerShell:
+
+```powershell
+Get-WindowsCapability -Online -Name "Language.OCR*"      # what is available / installed
+Add-WindowsCapability -Online -Name "Language.OCR~~~it-IT~0.0.1.0"
+```
+
 ### Screen Ruler details
 
 The hotkey freezes every monitor. Hovering shows the run of similar colour around the cursor,
@@ -161,7 +199,22 @@ left to right and top to bottom, as `width × height`: point inside a button and
 button's size. Dragging measures a rectangle instead. A click, `Enter` or the end of a drag
 copies the measurement (`120 × 32`); arrow keys move the cursor by one pixel; `Esc` or a
 right click cancels. How different a colour must be to count as an edge is
-`screen_ruler.tolerance` (0-255, default 30). Sizes are in physical pixels.
+`screen_ruler.tolerance` (0-255, default 30). A hint at the top of the monitor lists the keys:
+
+- `S` (or holding `Ctrl`) switches to **spacing**: from the object under the cursor, four
+  guides run to the next edge on the left, right, above and below (along the cursor's row
+  and column), each with its length; the main label shows the object's size. A click copies
+  `left 12, right 40, top 8, bottom 8`. A side where the object touches the screen edge has
+  no guide.
+- `U` switches between physical pixels and **DIPs** (pixels at 100% scaling, as apps and CSS
+  count them), using the scale of the monitor under the cursor: `120 × 32 px` becomes
+  `96 × 25.6 dip @125%`. The choice is remembered (`screen_ruler.units = px | dip`).
+- `P` **pins** the current measurement: a copy of its guides and labels stays on screen,
+  always on top and click-through, after the ruler closes (press `P` again on other things
+  to pin several). `Esc` with the mouse over a guide, or the ruler hotkey (while the ruler
+  is closed), removes the guides; the next hotkey press opens the ruler again. While guides
+  are pinned a low-level keyboard hook watches for that `Esc` (only over a guide is it
+  swallowed); it goes away with the last guide.
 
 ### Crop And Lock details
 
@@ -589,6 +642,7 @@ hotkey = Win+Ctrl+W
 max_rows = 8
 
 [window_layouts]
+hotkey = Win+Ctrl+Alt+Z
 ; two_columns, three_columns, two_rows, grid, priority_grid or custom
 default_layout = priority_grid
 ; pixels at 100% scaling, around and between zones
@@ -603,6 +657,12 @@ layout_gsm5b7f_uid4352 = three_columns
 ; hex, rgb, css, hsl or hsv
 format = hex
 
+[text_extractor]
+; auto (Windows profile languages) or a language tag such as it-IT, en-US
+language = auto
+; keep (line by line) or join (paragraphs, words split by a hyphen rejoined)
+lines = keep
+
 [clipboard_history]
 max_items = 30
 
@@ -616,6 +676,8 @@ opacity = 60
 [screen_ruler]
 ; 0-255, how different a colour must be to count as an edge
 tolerance = 30
+; px (physical pixels) or dip (pixels at 100% scaling); U switches while measuring
+units = px
 
 [quick_accent]
 delay_ms = 250
@@ -703,17 +765,18 @@ OneDrive with `CARGO_TARGET_DIR`.
       animated GIFs, JPEG quality setting.
 - [ ] Launcher: currency conversion, files through the Windows Search index.
 - [x] Color Picker: history of picked colours, HSL and other formats.
-- [ ] Text Extractor: choose the OCR language, keep line breaks or join lines.
+- [x] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
 - [ ] Keyboard Manager: rules that apply only in some apps, remapping a key to a text, an
       editor for the rules in the Settings window.
-- [ ] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
+- [x] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
 - [ ] Text Snippets: per-app snippets, an editor in the Settings window.
 - [ ] Quick Accent: a configurable activation key.
 - [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
-- [ ] Window Layouts: a graphical zone editor, restoring a window's size when it is dragged
-      out of a zone, moving to the next monitor after the last zone.
+- [x] Window Layouts: restoring a window's size when it is dragged out of a zone, moving to
+      the next monitor after the last zone.
+- [ ] Window Layouts: a graphical zone editor.
 - [ ] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
       used, opacity and click-through for the copy.
 
