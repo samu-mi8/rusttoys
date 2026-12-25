@@ -11,8 +11,7 @@ use std::time::Instant;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DWM_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
@@ -45,8 +44,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::launcher::matcher::normalize;
 use super::Module;
 use crate::config::Config;
-use crate::ui::{draw_text, fill, font, round_rect, text_width, ACCENT, BG, SUBTLE, TEXT};
-use crate::util::{rgb, scale, set_clipboard_text};
+use crate::ui::{apply_window_theme, draw_text, fill, font, round_rect, text_width, theme};
+use crate::util::{scale, set_clipboard_text};
 
 const LISTENER_CLASS: PCWSTR = w!("RustToysClipListener");
 const POPUP_CLASS: PCWSTR = w!("RustToysClipHistory");
@@ -62,8 +61,6 @@ const ROW_H: i32 = 48;
 const PAD: i32 = 6;
 const HINT_H: i32 = 28;
 
-const SELECTED: windows::Win32::Foundation::COLORREF = rgb(0x34, 0x34, 0x34);
-const LINE: windows::Win32::Foundation::COLORREF = rgb(0x38, 0x38, 0x38);
 const GLYPH_SEARCH: char = '\u{E721}';
 
 #[derive(Default)]
@@ -453,13 +450,7 @@ impl State {
                 &corners as *const _ as *const _,
                 size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
             );
-            let dark: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                4,
-            );
+            apply_window_theme(hwnd);
         }
         true
     }
@@ -678,7 +669,8 @@ impl State {
             let dc = CreateCompatibleDC(Some(hdc));
             let bmp = CreateCompatibleBitmap(hdc, w, h);
             let old = SelectObject(dc, bmp.into());
-            fill(dc, rc, BG);
+            let t = theme();
+            fill(dc, rc, t.bg);
             SetBkMode(dc, TRANSPARENT);
 
             // Search line.
@@ -686,7 +678,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.glyph,
-                SUBTLE,
+                t.subtle,
                 &GLYPH_SEARCH.to_string(),
                 RECT {
                     left: self.s(14),
@@ -703,7 +695,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.small,
-                SUBTLE,
+                t.subtle,
                 &count,
                 RECT {
                     left: text_right,
@@ -717,7 +709,7 @@ impl State {
                 draw_text(
                     dc,
                     fonts.query,
-                    SUBTLE,
+                    t.subtle,
                     "Search clipboard history",
                     RECT {
                         left: text_left,
@@ -738,7 +730,7 @@ impl State {
                 draw_text(
                     dc,
                     fonts.query,
-                    TEXT,
+                    t.text,
                     &self.query,
                     RECT {
                         left: text_left,
@@ -759,7 +751,7 @@ impl State {
                     right: caret_x + 1 + self.s(2).max(1),
                     bottom: search_h / 2 + half,
                 },
-                ACCENT,
+                t.accent,
             );
             fill(
                 dc,
@@ -769,7 +761,7 @@ impl State {
                     right: w,
                     bottom: search_h,
                 },
-                LINE,
+                t.line,
             );
 
             // Entries.
@@ -779,7 +771,7 @@ impl State {
                 draw_text(
                     dc,
                     fonts.body,
-                    SUBTLE,
+                    t.subtle,
                     "No copied text matches this search",
                     RECT {
                         left: self.s(PAD + 12),
@@ -801,7 +793,7 @@ impl State {
                     bottom: top + row_h,
                 };
                 if idx == self.selected {
-                    round_rect(dc, row, self.s(6), SELECTED, None);
+                    round_rect(dc, row, self.s(6), t.selected, None);
                     let mid = top + row_h / 2;
                     round_rect(
                         dc,
@@ -812,7 +804,7 @@ impl State {
                             bottom: mid + self.s(9),
                         },
                         self.s(1),
-                        ACCENT,
+                        t.accent,
                         None,
                     );
                 }
@@ -821,7 +813,7 @@ impl State {
                 draw_text(
                     dc,
                     fonts.body,
-                    TEXT,
+                    t.text,
                     &e.preview,
                     RECT {
                         left,
@@ -834,7 +826,7 @@ impl State {
                 draw_text(
                     dc,
                     fonts.small,
-                    SUBTLE,
+                    t.subtle,
                     &subtitle(e),
                     RECT {
                         left,
@@ -856,12 +848,12 @@ impl State {
                     right: w,
                     bottom: hint_top + 1,
                 },
-                LINE,
+                t.line,
             );
             draw_text(
                 dc,
                 fonts.small,
-                SUBTLE,
+                t.subtle,
                 "Enter pastes  ·  Del forgets  ·  Esc closes",
                 RECT {
                     left: self.s(16),

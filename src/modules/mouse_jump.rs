@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::Module;
 use crate::config::Config;
-use crate::ui::{fill, ScreenShot, ACCENT};
+use crate::ui::{fill, theme, ScreenShot};
 
 const CLASS: PCWSTR = w!("RustToysMouseJump");
 /// Largest share of the current monitor's work area the picture may take, in percent.
@@ -215,7 +215,7 @@ fn open() {
                     ..r
                 },
             ] {
-                fill(dc, edge, ACCENT);
+                fill(dc, edge, theme().accent);
             }
         }
 

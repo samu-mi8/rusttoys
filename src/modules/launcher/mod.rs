@@ -14,8 +14,7 @@ use std::time::{Duration, Instant};
 use ::windows::core::{w, Interface, PCWSTR};
 use ::windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use ::windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DWM_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use ::windows::Win32::Graphics::Gdi::{
     AlphaBlend, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
@@ -44,7 +43,7 @@ use ::windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEWHEEL, WM_NCCREATE, WM_PAINT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::util::{clipboard_text, rgb, scale, set_clipboard_text, utf16, wide};
+use crate::util::{clipboard_text, scale, set_clipboard_text, utf16, wide};
 use index::{AppEntry, Usage};
 use windows::OpenWindow;
 
@@ -60,13 +59,6 @@ const INPUT_H: i32 = 60;
 const ROW_H: i32 = 52;
 const PAD: i32 = 8;
 const ICON: i32 = 32;
-
-const BG: COLORREF = rgb(0x20, 0x20, 0x20);
-const SELECTED: COLORREF = rgb(0x34, 0x34, 0x34);
-const TEXT: COLORREF = rgb(0xF2, 0xF2, 0xF2);
-const SUBTLE: COLORREF = rgb(0x9E, 0x9E, 0x9E);
-const ACCENT: COLORREF = rgb(0x60, 0xCD, 0xFF);
-const LINE: COLORREF = rgb(0x38, 0x38, 0x38);
 
 // Segoe Fluent Icons glyphs.
 const GLYPH_SEARCH: char = '\u{E721}';
@@ -216,13 +208,7 @@ impl Launcher {
                 &corners as *const _ as *const _,
                 size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
             );
-            let dark: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                size_of::<i32>() as u32,
-            );
+            crate::ui::apply_window_theme(hwnd);
 
             me.start_indexing();
             me
@@ -594,7 +580,8 @@ impl Launcher {
             let dc = CreateCompatibleDC(Some(hdc));
             let bmp = CreateCompatibleBitmap(hdc, w, h);
             let old = SelectObject(dc, bmp.into());
-            fill(dc, rc, BG);
+            let t = crate::ui::theme();
+            fill(dc, rc, t.bg);
             SetBkMode(dc, TRANSPARENT);
 
             // Search box.
@@ -602,7 +589,7 @@ impl Launcher {
             draw_text(
                 dc,
                 self.fonts.glyph,
-                SUBTLE,
+                t.subtle,
                 &GLYPH_SEARCH.to_string(),
                 RECT {
                     left: self.s(18),
@@ -618,7 +605,7 @@ impl Launcher {
                 draw_text(
                     dc,
                     self.fonts.query,
-                    SUBTLE,
+                    t.subtle,
                     "Search apps and windows, calculate 2+2, run > command",
                     RECT {
                         left: text_left,
@@ -640,7 +627,7 @@ impl Launcher {
                 draw_text(
                     dc,
                     self.fonts.query,
-                    TEXT,
+                    t.text,
                     &self.query,
                     RECT {
                         left: text_left,
@@ -661,7 +648,7 @@ impl Launcher {
                     right: caret_x + 1 + self.s(2).max(1),
                     bottom: input_h / 2 + half,
                 },
-                ACCENT,
+                t.accent,
             );
 
             // Results.
@@ -674,7 +661,7 @@ impl Launcher {
                         right: w,
                         bottom: input_h,
                     },
-                    LINE,
+                    t.line,
                 );
             }
             let row_h = self.s(ROW_H);
@@ -689,7 +676,7 @@ impl Launcher {
                     bottom: top + row_h,
                 };
                 if idx == self.selected {
-                    round_rect(dc, row, self.s(6), SELECTED);
+                    round_rect(dc, row, self.s(6), t.selected);
                     let mid = top + row_h / 2;
                     round_rect(
                         dc,
@@ -700,7 +687,7 @@ impl Launcher {
                             bottom: mid + self.s(9),
                         },
                         self.s(2),
-                        ACCENT,
+                        t.accent,
                     );
                 }
                 let icon_x = row.left + self.s(14);
@@ -717,7 +704,7 @@ impl Launcher {
                     None => draw_text(
                         dc,
                         self.fonts.glyph,
-                        TEXT,
+                        t.text,
                         &self.items[idx].glyph.to_string(),
                         RECT {
                             left: icon_x,
@@ -734,7 +721,7 @@ impl Launcher {
                 draw_text(
                     dc,
                     self.fonts.title,
-                    TEXT,
+                    t.text,
                     &item.title,
                     RECT {
                         left: tl,
@@ -747,7 +734,7 @@ impl Launcher {
                 draw_text(
                     dc,
                     self.fonts.subtitle,
-                    SUBTLE,
+                    t.subtle,
                     &item.subtitle,
                     RECT {
                         left: tl,
@@ -775,7 +762,7 @@ impl Launcher {
                         bottom: y + thumb,
                     },
                     self.s(2),
-                    LINE,
+                    t.line,
                 );
             }
 

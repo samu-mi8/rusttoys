@@ -40,6 +40,11 @@ module with an on/off switch and its hotkey: click a hotkey and press a new comb
 to change it. Hotkeys taken by another program are shown in red. The list scrolls with
 the mouse wheel when it does not fit on screen.
 
+Every RustToys window (Settings, Launcher, popups, overlays) follows the Windows light or
+dark app mode and uses the system accent colour, and switches as soon as either changes in
+the Windows settings. The **Theme** button in the Settings header cycles
+System → Light → Dark (`general.theme` in `config.ini`).
+
 ### Launcher details
 
 - Ranking: exact name > prefix > word prefix > initials (`vsc` → Visual Studio Code) >
@@ -218,6 +223,22 @@ its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. 
   run their low-level hook on a thread of their own, so a busy window never delays typing.
   Every key RustToys sends is tagged and ignored by all of them: one module's output is
   never another's input.
+- **Theme** (`src/theme.rs`): one palette (`Theme`: `bg`, `card`, `card_border`, `chip`,
+  `chip_hover`, `text`, `subtle`, `accent`, `accent_text`, `danger`, `danger_text`,
+  `selected`, `line`, `border`) in a dark and a light variant. The light/dark choice comes
+  from `AppsUseLightTheme` (or `general.theme`), the accent from the shades Windows computes
+  (`Explorer\Accent\AccentPalette`, falling back to `DWM\AccentColor` and
+  `DwmGetColorizationColor`), lightened or darkened if needed to stay readable on the
+  background (WCAG 4.5:1), with black or white text on it, whichever contrasts more. UIs call
+  `ui::theme()` at the start of each paint (a copy from a static: no registry access) and
+  read `t.bg`, `t.text`...; windows with a frame call `ui::apply_window_theme(hwnd)` once
+  after creation (`DWMWA_USE_IMMERSIVE_DARK_MODE` and the caption colour). The host
+  refreshes the palette on `WM_SETTINGCHANGE` "ImmersiveColorSet" and
+  `WM_DWMCOLORIZATIONCOLORCHANGED`, then re-applies the frame and repaints every open
+  RustToys window. Functional colours (Mouse Highlighter circles, Color Picker samples, Find
+  My Mouse dimming) stay as they are. The old `ui::BG`, `ui::TEXT`... constants remain as
+  deprecated aliases of the dark palette: replace `BG` with `t.bg` (and so on) after
+  `let t = ui::theme();`.
 - **Settings** live in `%APPDATA%\RustToys\config.ini` (plain INI written by the Settings
   window, also editable by hand + "Reload settings" in the tray menu); launcher usage
   counts in `usage.tsv` next to it.
@@ -229,7 +250,8 @@ src/
   config.rs          INI load/save
   hotkey.rs          "Win+Ctrl+T" <-> RegisterHotKey
   keys.rs            keyboard hook threads, sending keys and text
-  ui.rs              shared GDI drawing helpers and palette
+  ui.rs              shared GDI drawing helpers
+  theme.rs           light/dark palette, accent colour, window frames
   tray.rs, autostart.rs, util.rs
   modules/
     mod.rs           Module trait + list
@@ -251,6 +273,10 @@ hotkey registration, the tray entry and the Settings card.
 Comments go on lines of their own (`;` or `#` first): anything after `=` is the value.
 
 ```ini
+[general]
+; system (follow Windows), light or dark
+theme = system
+
 [launcher]
 enabled = true
 hotkey = Alt+Space
@@ -360,7 +386,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 ### Settings and project
 
 - [ ] Per-module options in the Settings window (today they live in `config.ini`).
-- [ ] Light theme following Windows, and accent colour from the system.
+- [x] Light theme following Windows, and accent colour from the system.
 - [ ] UI strings in one table, so translations can be added.
 - [ ] Release builds on GitHub Releases from CI, and a winget manifest.
 - [ ] Optional crash log and an "About" page with the measured memory of each module.

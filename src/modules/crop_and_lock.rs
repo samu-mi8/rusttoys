@@ -13,9 +13,8 @@ use std::sync::Mutex;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DwmRegisterThumbnail, DwmSetWindowAttribute, DwmUnregisterThumbnail,
-    DwmUpdateThumbnailProperties, DWMWA_CAPTION_COLOR, DWMWA_EXTENDED_FRAME_BOUNDS,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
+    DwmGetWindowAttribute, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+    DWMWA_EXTENDED_FRAME_BOUNDS, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION,
     DWM_TNP_RECTSOURCE, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -39,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::Module;
-use crate::ui::{dim, draw_text, fill, font, round_rect, text_width, ScreenShot, ACCENT, BG, TEXT};
+use crate::ui::{apply_window_theme, dim, draw_text, fill, font, round_rect, text_width, theme, ScreenShot};
 use crate::util::{scale, utf16};
 
 const SELECT_CLASS: PCWSTR = w!("RustToysCropSelect");
@@ -355,14 +354,15 @@ impl Selector {
                             ..r
                         },
                     ] {
-                        fill(mem, edge, ACCENT);
+                        fill(mem, edge, theme().accent);
                     }
                 }
                 None => {
                     SetBkMode(mem, TRANSPARENT);
                     let hint = shift(self.hint_rect(mem));
-                    round_rect(mem, hint, self.s(8), BG, None);
-                    draw_text(mem, self.font, TEXT, HINT, hint, DT_CENTER | DT_VCENTER);
+                    let t = theme();
+                    round_rect(mem, hint, self.s(8), t.bg, Some(t.border));
+                    draw_text(mem, self.font, t.text, HINT, hint, DT_CENTER | DT_VCENTER);
                 }
             }
             let _ = BitBlt(dc, clip.left, clip.top, cw, ch, Some(mem), 0, 0, SRCCOPY);
@@ -520,15 +520,7 @@ fn open_crop(target: HWND, screen: RECT) {
             drop(Box::from_raw(crop));
             return;
         };
-        let dark: i32 = 1;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark as *const _ as *const _,
-            4,
-        );
-        let caption = BG;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as *const _, 4);
+        apply_window_theme(hwnd);
         match DwmRegisterThumbnail(hwnd, target) {
             Ok(thumb) => (*crop).thumb = thumb,
             Err(_) => {
@@ -597,7 +589,7 @@ unsafe extern "system" fn crop_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut ps);
-            fill(dc, ps.rcPaint, BG); // the thumbnail is drawn above by DWM
+            fill(dc, ps.rcPaint, theme().bg); // the thumbnail is drawn above by DWM
             let _ = EndPaint(hwnd, &ps);
         }
         WM_SIZE => {

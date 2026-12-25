@@ -31,8 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::Module;
 use crate::config::Config;
-use crate::ui::{draw_text, fill, font, round_rect, text_width, ScreenShot, ACCENT, BG, TEXT};
-use crate::util::{rgb, scale, set_clipboard_text};
+use crate::ui::{draw_text, fill, font, round_rect, text_width, theme, ScreenShot};
+use crate::util::{scale, set_clipboard_text};
 
 const CLASS: PCWSTR = w!("RustToysScreenRuler");
 /// Length of the ticks at the ends of a measurement, at 96 DPI.
@@ -380,13 +380,14 @@ impl Ruler {
                 bottom: r.bottom - clip.top,
             };
             let (_, shapes) = self.measure();
+            let t = theme();
             for shape in &shapes {
                 match shape {
-                    Shape::Line(r) => fill(mem, shift(r), ACCENT),
+                    Shape::Line(r) => fill(mem, shift(r), t.accent),
                     Shape::Label(r, text) => {
                         let r = shift(r);
-                        round_rect(mem, r, self.s(5), BG, Some(rgb(0x45, 0x45, 0x45)));
-                        draw_text(mem, self.font, TEXT, text, r, DT_CENTER | DT_VCENTER);
+                        round_rect(mem, r, self.s(5), t.bg, Some(t.border));
+                        draw_text(mem, self.font, t.text, text, r, DT_CENTER | DT_VCENTER);
                     }
                 }
             }

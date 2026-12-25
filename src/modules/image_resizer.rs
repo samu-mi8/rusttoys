@@ -12,9 +12,6 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use windows::core::{w, Interface, GUID, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint,
     GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject, SetBkMode, DT_CENTER, DT_END_ELLIPSIS,
@@ -48,9 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::Module;
 use crate::config::Config;
-use crate::ui::{
-    draw_text, fill, font, round_rect, ACCENT, ACCENT_TEXT, BG, CARD, CHIP, CHIP_HOVER, SUBTLE, TEXT,
-};
+use crate::ui::{apply_window_theme, draw_text, fill, font, round_rect, theme};
 use crate::util::{app_icon, scale, wide};
 
 const CLASS: PCWSTR = w!("RustToysImageResizer");
@@ -577,15 +572,7 @@ impl Window {
             WINDOW.store(me, Ordering::Relaxed);
             let win = &mut *me;
             win.hwnd = hwnd;
-            let dark: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                4,
-            );
-            let caption = BG;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as *const _, 4);
+            apply_window_theme(hwnd);
             SendMessageW(
                 hwnd,
                 WM_SETICON,
@@ -792,7 +779,8 @@ impl Window {
             let dc = CreateCompatibleDC(Some(hdc));
             let bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
             let old = SelectObject(dc, bmp.into());
-            fill(dc, rc, BG);
+            let t = theme();
+            fill(dc, rc, t.bg);
             SetBkMode(dc, TRANSPARENT);
             let m = self.s(MARGIN);
             let f = &self.fonts;
@@ -801,7 +789,7 @@ impl Window {
             draw_text(
                 dc,
                 f.title,
-                TEXT,
+                t.text,
                 &name,
                 RECT {
                     left: m,
@@ -814,7 +802,7 @@ impl Window {
             draw_text(
                 dc,
                 f.small,
-                SUBTLE,
+                t.subtle,
                 &detail,
                 RECT {
                     left: m,
@@ -825,11 +813,11 @@ impl Window {
                 DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
             );
 
-            let dim = |c| if self.working { SUBTLE } else { c };
+            let dim = |c| if self.working { t.subtle } else { c };
             for (i, p) in self.presets.iter().enumerate() {
                 let r = self.preset_rect(i);
                 if self.hover == Hit::Preset(i) {
-                    round_rect(dc, r, self.s(6), CARD, None);
+                    round_rect(dc, r, self.s(6), t.card, None);
                 }
                 let mid = (r.top + r.bottom) / 2;
                 let d = self.s(18);
@@ -840,7 +828,7 @@ impl Window {
                     bottom: mid + d / 2,
                 };
                 if i == self.selected {
-                    round_rect(dc, radio, d / 2, dim(ACCENT), None);
+                    round_rect(dc, radio, d / 2, dim(t.accent), None);
                     let k = self.s(4);
                     let dot = RECT {
                         left: radio.left + d / 2 - k,
@@ -848,9 +836,9 @@ impl Window {
                         right: radio.left + d / 2 + k,
                         bottom: mid + k,
                     };
-                    round_rect(dc, dot, k, ACCENT_TEXT, None);
+                    round_rect(dc, dot, k, t.accent_text, None);
                 } else {
-                    round_rect(dc, radio, d / 2, BG, Some(SUBTLE));
+                    round_rect(dc, radio, d / 2, t.bg, Some(t.subtle));
                 }
                 let text = RECT {
                     left: radio.right + self.s(12),
@@ -861,12 +849,12 @@ impl Window {
                 draw_text(
                     dc,
                     f.body,
-                    dim(TEXT),
+                    dim(t.text),
                     &p.name,
                     text,
                     DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
                 );
-                draw_text(dc, f.body, SUBTLE, &p.detail(), text, DT_RIGHT | DT_VCENTER);
+                draw_text(dc, f.body, t.subtle, &p.detail(), text, DT_RIGHT | DT_VCENTER);
             }
 
             for (i, (label, on)) in [
@@ -879,7 +867,7 @@ impl Window {
                 let r = self.option_rect(i as i32);
                 let hovered = self.hover == if i == 0 { Hit::Replace } else { Hit::Enlarge };
                 if hovered {
-                    round_rect(dc, r, self.s(6), CARD, None);
+                    round_rect(dc, r, self.s(6), t.card, None);
                 }
                 let mid = (r.top + r.bottom) / 2;
                 let d = self.s(18);
@@ -890,15 +878,15 @@ impl Window {
                     bottom: mid + d / 2,
                 };
                 if on {
-                    round_rect(dc, bx, self.s(4), dim(ACCENT), None);
-                    draw_text(dc, f.glyph, ACCENT_TEXT, "\u{E73E}", bx, DT_CENTER | DT_VCENTER);
+                    round_rect(dc, bx, self.s(4), dim(t.accent), None);
+                    draw_text(dc, f.glyph, t.accent_text, "\u{E73E}", bx, DT_CENTER | DT_VCENTER);
                 } else {
-                    round_rect(dc, bx, self.s(4), BG, Some(SUBTLE));
+                    round_rect(dc, bx, self.s(4), t.bg, Some(t.subtle));
                 }
                 draw_text(
                     dc,
                     f.body,
-                    dim(TEXT),
+                    dim(t.text),
                     label,
                     RECT {
                         left: bx.right + self.s(12),
@@ -916,7 +904,7 @@ impl Window {
                 draw_text(
                     dc,
                     f.body,
-                    ACCENT,
+                    t.accent,
                     &text,
                     RECT {
                         left: m,
@@ -928,14 +916,21 @@ impl Window {
                 );
             } else {
                 let bg = if self.hover == Hit::Cancel {
-                    CHIP_HOVER
+                    t.chip_hover
                 } else {
-                    CHIP
+                    t.chip
                 };
                 round_rect(dc, cancel, self.s(5), bg, None);
-                draw_text(dc, f.body, TEXT, "Cancel", cancel, DT_CENTER | DT_VCENTER);
-                round_rect(dc, resize, self.s(5), ACCENT, None);
-                draw_text(dc, f.body, ACCENT_TEXT, "Resize", resize, DT_CENTER | DT_VCENTER);
+                draw_text(dc, f.body, t.text, "Cancel", cancel, DT_CENTER | DT_VCENTER);
+                round_rect(dc, resize, self.s(5), t.accent, None);
+                draw_text(
+                    dc,
+                    f.body,
+                    t.accent_text,
+                    "Resize",
+                    resize,
+                    DT_CENTER | DT_VCENTER,
+                );
             }
 
             let _ = BitBlt(hdc, 0, 0, rc.right, rc.bottom, Some(dc), 0, 0, SRCCOPY);
