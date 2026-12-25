@@ -5,6 +5,9 @@
 //! When nothing is on screen the process sleeps in `GetMessageW`: zero CPU.
 
 #![windows_subsystem = "windows"]
+// False positive in clippy 1.99: `thread_local!` statics already initialised with
+// `const { ... }` (keys.rs, shortcut_guide.rs) are reported as missing `const`.
+#![allow(clippy::missing_const_for_thread_local)]
 
 mod about;
 mod autostart;

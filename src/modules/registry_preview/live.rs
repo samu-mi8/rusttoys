@@ -16,7 +16,7 @@ use crate::util::wide;
 
 pub fn hkey(root: Root) -> HKEY {
     match root {
-        Root::ClassesRoot => HKEY_CLASSES_ROOT,
+        Root::Classes => HKEY_CLASSES_ROOT,
         Root::CurrentUser => HKEY_CURRENT_USER,
         Root::LocalMachine => HKEY_LOCAL_MACHINE,
         Root::Users => HKEY_USERS,

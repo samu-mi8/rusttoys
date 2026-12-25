@@ -121,7 +121,7 @@ pub fn parse_color(s: &str) -> Option<u32> {
         3 => {
             let v = u32::from_str_radix(hex, 16).ok()?;
             let (r, g, b) = (v >> 8 & 0xF, v >> 4 & 0xF, v & 0xF);
-            Some((r * 0x11) << 16 | (g * 0x11) << 8 | b * 0x11)
+            Some((r * 0x11) << 16 | (g * 0x11) << 8 | (b * 0x11))
         }
         _ => None,
     }

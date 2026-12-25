@@ -415,8 +415,11 @@ fn word(s: &str) -> Key {
     Key::Word(s.into())
 }
 
-/// The Windows shortcuts worth knowing, by section: `(label, keys)`.
-const WINDOWS: [(&str, char, &[(&str, &str)]); 4] = [
+/// A section of Windows shortcuts: title, glyph, and `(label, keys)` rows.
+type WindowsSection = (&'static str, char, &'static [(&'static str, &'static str)]);
+
+/// The Windows shortcuts worth knowing, by section.
+const WINDOWS: [WindowsSection; 4] = [
     (
         "Windows",
         '\u{E80F}', // Home

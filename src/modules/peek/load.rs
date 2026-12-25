@@ -367,8 +367,8 @@ unsafe fn bitmap_pixels(bmp: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<P
     if rows == 0 {
         return None;
     }
-    if info.bmBitsPixel != 32 || data.chunks_exact(4).all(|p| p[3] == 0) {
-        for p in data.chunks_exact_mut(4) {
+    if info.bmBitsPixel != 32 || data.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+        for p in data.as_chunks_mut::<4>().0 {
             p[3] = 255;
         }
     }

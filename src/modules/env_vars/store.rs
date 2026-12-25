@@ -77,7 +77,9 @@ fn describe(err: WIN32_ERROR) -> String {
 /// UTF-16 registry data (bytes) to a string, without the terminating NULs.
 fn from_reg_bytes(data: &[u8]) -> String {
     let mut units: Vec<u16> = data
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     while units.last() == Some(&0) {

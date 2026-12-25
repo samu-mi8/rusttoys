@@ -457,7 +457,7 @@ unsafe fn has_alpha(factory: &IWICImagingFactory, format: &GUID) -> bool {
 
 /// Blends straight-alpha BGRA pixels onto white and makes them opaque.
 fn flatten_pixels(px: &mut [u8]) {
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         for c in &mut p[..3] {
             *c = ((*c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
@@ -545,7 +545,7 @@ impl Canvas {
     }
 
     fn has_transparency(&self) -> bool {
-        self.px.chunks_exact(4).any(|p| p[3] == 0)
+        self.px.as_chunks::<4>().0.iter().any(|p| p[3] == 0)
     }
 }
 

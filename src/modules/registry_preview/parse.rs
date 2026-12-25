@@ -36,7 +36,8 @@ const MAX_ERRORS: usize = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Root {
-    ClassesRoot,
+    /// HKEY_CLASSES_ROOT
+    Classes,
     CurrentUser,
     LocalMachine,
     Users,
@@ -47,7 +48,7 @@ impl Root {
     /// A root key's full name or its usual abbreviation, in any case.
     pub fn parse(s: &str) -> Option<Root> {
         match s.to_ascii_uppercase().as_str() {
-            "HKEY_CLASSES_ROOT" | "HKCR" => Some(Root::ClassesRoot),
+            "HKEY_CLASSES_ROOT" | "HKCR" => Some(Root::Classes),
             "HKEY_CURRENT_USER" | "HKCU" => Some(Root::CurrentUser),
             "HKEY_LOCAL_MACHINE" | "HKLM" => Some(Root::LocalMachine),
             "HKEY_USERS" | "HKU" => Some(Root::Users),
@@ -58,7 +59,7 @@ impl Root {
 
     pub fn name(self) -> &'static str {
         match self {
-            Root::ClassesRoot => "HKEY_CLASSES_ROOT",
+            Root::Classes => "HKEY_CLASSES_ROOT",
             Root::CurrentUser => "HKEY_CURRENT_USER",
             Root::LocalMachine => "HKEY_LOCAL_MACHINE",
             Root::Users => "HKEY_USERS",
@@ -267,7 +268,9 @@ pub fn decode_text(bytes: &[u8]) -> String {
 
 fn utf16(bytes: &[u8], big_endian: bool) -> String {
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| {
             if big_endian {
                 u16::from_be_bytes([c[0], c[1]])
@@ -557,7 +560,9 @@ fn parse_hex_bytes(s: &str) -> Result<Vec<u8>, String> {
 
 fn units(bytes: &[u8]) -> Vec<u16> {
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect()
 }
@@ -669,7 +674,7 @@ mod tests {
             f.blocks[1].path.display(),
             "HKEY_LOCAL_MACHINE\\SOFTWARE\\Obsolete"
         );
-        assert_eq!(f.blocks[2].path.root, Root::ClassesRoot);
+        assert_eq!(f.blocks[2].path.root, Root::Classes);
     }
 
     #[test]
@@ -750,7 +755,7 @@ mod tests {
         for (alias, root) in [
             ("HKLM", Root::LocalMachine),
             ("hkcu", Root::CurrentUser),
-            ("HKCR", Root::ClassesRoot),
+            ("HKCR", Root::Classes),
             ("HKU", Root::Users),
             ("HKCC", Root::CurrentConfig),
             ("HKEY_USERS", Root::Users),

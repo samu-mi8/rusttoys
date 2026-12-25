@@ -280,7 +280,12 @@ impl Composite {
             let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
             let out = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
             let back = [(bg.0 >> 16) as u8, (bg.0 >> 8) as u8, bg.0 as u8]; // B, G, R
-            for (o, p) in out.chunks_exact_mut(4).zip(pix.data.chunks_exact(4)) {
+            for (o, p) in out
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(pix.data.as_chunks::<4>().0)
+            {
                 let rest = 255 - p[3] as u32;
                 for c in 0..3 {
                     o[c] = (p[c] as u32 + (back[c] as u32 * rest + 127) / 255).min(255) as u8;
@@ -364,7 +369,7 @@ impl Picture {
         }
         let Some(pix) = &self.pixels else { return };
         self.composite = Composite::new(pix, bg);
-        if pix.data.chunks_exact(4).all(|p| p[3] == 255) {
+        if pix.data.as_chunks::<4>().0.iter().all(|p| p[3] == 255) {
             self.pixels = None; // opaque: the composite never changes
         }
     }
@@ -1076,7 +1081,7 @@ fn group_digits(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
