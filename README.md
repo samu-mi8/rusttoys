@@ -239,6 +239,48 @@ the original window, so no pixels are copied and RustToys does no work to keep i
 Resize the copy and the content scales with it; click it to bring the original to the
 front. It closes by itself when the original window closes.
 
+- **Opacity**: `Ctrl+wheel` over a copy makes it more or less see-through, in steps of 10%
+  from 100% down to 30%; the same steps are in its **right-click menu**. New copies start at
+  `crop_and_lock.opacity` (also in the Settings window).
+- **Click-through**: `T` (with the copy active) or "Click-through" in the right-click menu
+  lets clicks go to whatever is below the copy, so a see-through copy can sit over your
+  work. A click-through window cannot be clicked back, so the way back is the **module
+  hotkey** (or Crop And Lock in the tray menu): while any copy is click-through, it makes
+  every copy clickable again instead of starting a new crop (a notification says so), and
+  the next press crops as usual.
+
+**Real window (reparent) mode.** A copy can only be looked at. To *use* the cropped part
+(type in a chat box, press a button) press `Win+Alt+Shift+T`
+(`crop_and_lock.reparent_hotkey`), or press `Tab` in the selector to switch between "live
+copy" and "real window" (the hint says which one is on). After the drag, the window itself
+moves into a small RustToys window, always on top, that shows only the selected part: it is
+the real window, clicks and keys go straight to it. Close the small window (its `×`, or
+`Alt+F4`) and the window goes back exactly as it was: parent, styles, position, size and
+maximized state.
+
+As in PowerToys, this works by making the window a *child* of the RustToys window
+(`SetParent`, with an offset so only the selected part is inside), so:
+
+- **The window always comes back**: when its RustToys window closes, when Crop And Lock is
+  switched off, when RustToys exits, and even if RustToys crashes with a Rust panic. If the
+  app closes its window, or takes it back itself, the RustToys window simply closes. The only
+  case that cannot be covered is RustToys being **killed** (Task Manager) while a window is
+  inside: Windows then destroys the window with it, and unsaved work in that window is lost.
+- Some apps **misbehave** when they are not a top-level window: menus or pop-ups in odd
+  places, a window that redraws badly or stops responding to some keys, browsers and
+  Electron apps that resize themselves. That is why it is not the default: if an app looks
+  wrong, close the crop and use the live copy.
+- While a window is inside, RustToys and the app share their input queue: if one of them
+  hangs, the other may stop reacting to input until it recovers.
+- **Refused**, with a notification saying why: windows of apps running as administrator
+  (Windows' UIPI does not let a normal program move them, unless RustToys runs elevated
+  too), Store/UWP apps (drawn by a separate `ApplicationFrameHost` process), dialogs and tool
+  windows owned by another window, windows that are not responding, and RustToys' own
+  windows.
+- Moving the crop to a monitor with another scale keeps its size in physical pixels: the
+  window inside is no longer top-level, so Windows does not rescale it, and apps with a
+  different DPI awareness may look blurry or too small while inside.
+
 ### Keyboard Manager details
 
 Rules are separated by `;`. Edit them with **Edit rules…** in the module's options in the
@@ -949,6 +991,7 @@ src/
     new_plus.rs      "New from template": templates folder, picker, collision-safe copy
     peek/            Explorer selection and preview handlers (shell.rs), workers (load.rs),
                      viewer window, formats.rs: file kinds, text decoding, natural sort
+    crop_and_lock/   reparent.rs: real-window crops (SetParent into a host, restoring)
 ```
 
 ### Adding a module
@@ -1060,6 +1103,13 @@ live = true
 tolerance = 30
 ; px (physical pixels) or dip (pixels at 100% scaling); U switches while measuring
 units = px
+
+[crop_and_lock]
+hotkey = Win+Alt+T
+; percent (30-100) of new live copies; Ctrl+wheel on a copy changes it
+opacity = 100
+; crops the real, usable window instead of a copy (empty: off; Tab in the selector also works)
+reparent_hotkey = Win+Alt+Shift+T
 
 [quick_accent]
 delay_ms = 250
@@ -1199,8 +1249,9 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] Window Layouts: restoring a window's size when it is dragged out of a zone, moving to
       the next monitor after the last zone.
 - [ ] Window Layouts: a graphical zone editor.
-- [ ] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
-      used, opacity and click-through for the copy.
+- [x] Crop And Lock: opacity and click-through for the copy.
+- [x] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
+      used.
 
 ### Settings and project
 
