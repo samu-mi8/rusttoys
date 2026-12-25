@@ -10,6 +10,7 @@ pub mod color_picker;
 pub mod crop_and_lock;
 pub mod file_locksmith;
 pub mod find_my_mouse;
+pub mod hosts_editor;
 pub mod image_resizer;
 pub mod keyboard_manager;
 pub mod launcher;
@@ -53,6 +54,11 @@ pub trait Module {
     fn in_tray(&self) -> bool {
         false
     }
+    /// Whether the tray entry of a module without a hotkey runs `activate` (opens its
+    /// window) instead of switching the module on and off.
+    fn tray_action(&self) -> bool {
+        false
+    }
 }
 
 /// All modules, in the order the Settings window lists them.
@@ -74,6 +80,7 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(keyboard_manager::KeyboardManager::default()),
         Box::new(file_locksmith::FileLocksmith),
         Box::new(image_resizer::ImageResizer::default()),
+        Box::new(hosts_editor::HostsEditor),
         Box::new(awake::Awake),
     ]
 }

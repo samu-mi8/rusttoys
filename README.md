@@ -33,6 +33,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), rules in `config.ini` |
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
+| **Hosts File Editor** | — | Lists the entries of the `hosts` file: switch them on and off, add, edit, delete; asks for admin rights only to save (from the tray) |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
 The **Settings** window (tray icon click, or start `rusttoys.exe` again) lists every
@@ -187,6 +188,33 @@ cubic scaling. JPEG, PNG, BMP, GIF and TIFF keep their format and metadata (EXIF
 orientation, colour profile); formats Windows can read but not write (HEIC, WebP, RAW…)
 become JPEG. Animated GIFs and multi-page TIFFs keep their first frame only.
 
+### Hosts File Editor details
+
+Opens from the tray menu (or `--run hosts_editor`) and lists the entries of
+`%SystemRoot%\System32\drivers\etc\hosts`: the checkbox switches an entry on and off (off
+means the line is commented out, `# 127.0.0.1 example.local`), the pencil edits address,
+host names and comment, the bin deletes. "Add entry" appends one at the end of the file.
+Type in the box to filter by address, host name or comment; `↑ ↓` select, `Enter` edits,
+`Ctrl+N` adds, `Ctrl+S` saves, `Esc` cancels an edit, clears the filter, then closes.
+
+- Nothing is written until **Save**; **Revert** reloads the file. The title shows unsaved
+  changes, and closing with some asks first. If another program changed the file since it
+  was opened, Save warns once before overwriting it.
+- Warnings (they never block saving): an address that is not IPv4 or IPv6, an invalid
+  host name, a name mapped by two enabled entries of the same family (`127.0.0.1` and `::1`
+  for the same name is fine), more than 9 names on one line.
+- Everything the editor does not touch stays **byte for byte**: comments, blank lines,
+  order, tabs and alignment, CRLF or LF line endings, a UTF-8 BOM, a missing final newline,
+  lines it does not understand. Switching an entry on or off only removes or adds the `#`.
+  A commented line counts as an entry only when it reads as one (a valid address followed
+  by valid names); the examples of the stock Windows file (`rhino.acme.com`, `x.acme.com`
+  and the two commented `localhost` lines) are documentation and stay comments.
+- Reading needs no rights. Saving first copies the current file to `hosts.rusttoys.bak`
+  next to it. If RustToys runs as administrator it writes directly; otherwise it writes the
+  new content to a temp file and starts `rusttoys.exe --hosts-save <file>` elevated (one UAC
+  prompt): that helper checks the file, makes the backup, replaces `hosts` and exits. The
+  rest of RustToys never runs elevated. Windows picks up the change by itself.
+
 ### Paste As Plain Text details
 
 The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) and sends
@@ -198,8 +226,8 @@ The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) 
 its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
 `launcher`, `always_on_top`, `color_picker`, `text_extractor`, `plain_paste`,
 `screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
-`find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `keyboard_manager`, `file_locksmith` and
-`image_resizer` (both take a path: `--run image_resizer "C:\photo.jpg"`).
+`find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `keyboard_manager`, `hosts_editor`,
+`file_locksmith` and `image_resizer` (both take a path: `--run image_resizer "C:\photo.jpg"`).
 
 ## Design
 
@@ -234,6 +262,7 @@ src/
   modules/
     mod.rs           Module trait + list
     launcher/        app index, open windows, matcher, calculator, UI
+    hosts_editor/    window and elevated save; parse.rs: lossless hosts parser
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
     crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
@@ -324,7 +353,7 @@ OneDrive with `CARGO_TARGET_DIR`.
       the desktop.
 - [ ] **New+**: "New from template" in Explorer's context menu, from a folder of templates.
 - [x] **Text snippets**: type an abbreviation (`;mail`) and it expands into a longer text.
-- [ ] **Hosts File Editor**: view and toggle entries of the `hosts` file, elevating only to save.
+- [x] **Hosts File Editor**: view and toggle entries of the `hosts` file, elevating only to save.
 - [ ] **Environment Variables**: edit user and system variables, with `PATH` as a list.
 - [ ] **Registry Preview**: open a `.reg` file and see, key by key, what it would change
       before importing it.
