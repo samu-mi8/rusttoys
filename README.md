@@ -3,10 +3,10 @@
 A PowerToys-style suite of Windows utilities, written in Rust to stay out of the way:
 **one native process, no .NET, no WebView, no GPU, zero CPU while idle.**
 
-| | RustToys 0.6 (23 modules) | PowerToys |
+| | RustToys 0.7 (27 modules) | PowerToys |
 |---|---|---|
 | Processes | 1 | one per module, plus helpers (11 on the dev machine) |
-| Executable | ~1 MB, no installer | hundreds of MB installed |
+| Executable | ~1.7 MB, no installer | hundreds of MB installed |
 | Private memory | ~6–9 MB idle, ~9–13 MB while a tool is open | Command Palette alone ~60 MB |
 | CPU while idle | 0 (blocked in `GetMessageW`) | background timers and services |
 
@@ -143,8 +143,8 @@ model and connection, in `config.ini` as `layout_<monitor> = <layout>`).
   for windows that are still open (a WinEvent hook for window destruction exists only
   while some are remembered) and are forgotten when the module is switched off.
 - The hotkey is `Win+Ctrl+Alt+Z` ("zones"): a letter exists on every keyboard layout, while
-  the backquote of the old default `Win+Shift+Backquote` (PowerToys') is missing on the
-  Italian one; it sits with the `Win+Ctrl+Alt+Left/Right` moves, and Windows uses no
+  the old default (PowerToys' `Win+Shift` plus the key left of `1`) needs a key the Italian
+  layout does not have; it sits with the `Win+Ctrl+Alt+Left/Right` moves, and Windows uses no
   `Win+Ctrl+Alt+letter` combination (`Win+Shift+letter` is crowded: `S`, `M`, `R`...; any
   combination with `Win+L` locks the PC). A hotkey already saved in `config.ini` is kept.
 - A custom layout is written as relative sizes: `cols 30 40 30`, `rows 60 40`, or both for a
@@ -303,9 +303,14 @@ active, `Esc` clears the filter and then closes.
   DPAPI (`CryptProtectData`, current-user scope, with an application entropy value), so
   only your Windows account on this PC can read it and any change to it makes it
   unreadable; a file that cannot be read is ignored (one notification) and replaced at the
-  next save. Saving happens about 1.5 s after the last change (one-shot timer) and when the
-  module stops. **Images are never written to disk.** Setting `persist = false` deletes the
-  file the next time the module starts (Reload settings, or switching it off and on).
+  next save. DPAPI protects the file from other users of the PC and from other machines
+  (a copied file cannot be decrypted elsewhere), **not from programs running as you**: any
+  program started by your account can ask Windows to decrypt it, as it could read the
+  clipboard itself. Saving happens about 1.5 s after the last change (one-shot timer) and
+  when the module stops. **Images are never written to disk.** Turning `persist` off in the
+  Settings window deletes the file at once; set to `false` by hand in `config.ini`, the file
+  goes the next time the module starts (Reload settings, or switching it off and on).
+  Changing these options in the Settings window keeps the history in memory.
 
 ### Text Snippets details
 
@@ -738,9 +743,8 @@ name it restores that workspace: `--run workspaces "Coding"`; without, it opens 
   refreshes the palette on `WM_SETTINGCHANGE` "ImmersiveColorSet" and
   `WM_DWMCOLORIZATIONCOLORCHANGED`, then re-applies the frame and repaints every open
   RustToys window. Functional colours (Mouse Highlighter circles, Color Picker samples, Find
-  My Mouse dimming) stay as they are. The old `ui::BG`, `ui::TEXT`... constants remain as
-  deprecated aliases of the dark palette: replace `BG` with `t.bg` (and so on) after
-  `let t = ui::theme();`.
+  My Mouse dimming) stay as they are. There are no fixed palette constants: every UI colour
+  comes from `let t = ui::theme();`.
 - **Settings** live in `%APPDATA%\RustToys\config.ini` (plain INI written by the Settings
   window, also editable by hand + "Reload settings" in the tray menu); launcher usage
   counts in `usage.tsv` next to it.
