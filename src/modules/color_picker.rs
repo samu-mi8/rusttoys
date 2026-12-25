@@ -640,7 +640,11 @@ fn draw(p: &Picker, target: HDC) {
         };
         let (line1, line2, color2) = match (&p.phase, p.chosen) {
             (Phase::Copied, _) => (p.format.apply(color), "Copied!".to_string(), t.accent),
-            (_, Some(i)) => (p.format.apply(color), format!("History {}", (i + 1) % 10), t.accent),
+            (_, Some(i)) => (
+                p.format.apply(color),
+                format!("History {}", (i + 1) % 10),
+                t.accent,
+            ),
             _ => (p.format.apply(color), other.apply(color), t.subtle),
         };
         // Long formats (HSL, CSS) fall back to the small font to fit.

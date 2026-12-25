@@ -15,12 +15,9 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{
-    CloseHandle, COLORREF, HANDLE, HWND, LPARAM, LRESULT, LUID, POINT, RECT, WPARAM,
-};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, LUID, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DWM_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint,
@@ -54,8 +51,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::Module;
 use crate::config::Config;
-use crate::ui::{draw_text, fill, font, round_rect, ACCENT, BG, CHIP, DANGER, SUBTLE, TEXT};
-use crate::util::{rgb, scale};
+use crate::ui::{draw_text, fill, font, round_rect};
+use crate::util::scale;
 
 const CLASS: PCWSTR = w!("RustToysPowerMenu");
 const RUN_TIMER: usize = 1;
@@ -70,10 +67,6 @@ const HEADER_H: i32 = 46;
 const ROW_H: i32 = 40;
 const PAD: i32 = 6;
 const HINT_H: i32 = 34;
-
-const SELECTED: COLORREF = rgb(0x34, 0x34, 0x34);
-const ARMED: COLORREF = rgb(0x4A, 0x24, 0x29);
-const LINE: COLORREF = rgb(0x38, 0x38, 0x38);
 
 #[derive(Default)]
 pub struct PowerMenu;
@@ -527,13 +520,7 @@ fn open() {
             &corners as *const _ as *const _,
             size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
-        let dark: i32 = 1;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark as *const _ as *const _,
-            4,
-        );
+        crate::ui::apply_window_theme(hwnd);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
@@ -623,6 +610,7 @@ impl Popup {
     }
 
     fn paint(&self) {
+        let t = crate::ui::theme();
         let fonts = &self.fonts;
         unsafe {
             let mut ps = PAINTSTRUCT::default();
@@ -633,7 +621,7 @@ impl Popup {
             let dc = CreateCompatibleDC(Some(hdc));
             let bmp = CreateCompatibleBitmap(hdc, w, h);
             let old = SelectObject(dc, bmp.into());
-            fill(dc, rc, BG);
+            fill(dc, rc, t.bg);
             SetBkMode(dc, TRANSPARENT);
 
             // Header.
@@ -641,7 +629,7 @@ impl Popup {
             draw_text(
                 dc,
                 fonts.glyph,
-                ACCENT,
+                t.accent,
                 &'\u{E7E8}'.to_string(),
                 RECT {
                     left: self.s(14),
@@ -654,7 +642,7 @@ impl Popup {
             draw_text(
                 dc,
                 fonts.title,
-                TEXT,
+                t.text,
                 "Power",
                 RECT {
                     left: self.s(48),
@@ -672,7 +660,7 @@ impl Popup {
                     right: w,
                     bottom: header_h,
                 },
-                LINE,
+                t.line,
             );
 
             // Actions.
@@ -689,9 +677,15 @@ impl Popup {
                 let selected = i == self.menu.selected;
                 let armed = selected && self.menu.armed;
                 if armed {
-                    round_rect(dc, row, self.s(6), ARMED, Some(DANGER));
+                    round_rect(
+                        dc,
+                        row,
+                        self.s(6),
+                        crate::theme::mix(t.card, t.danger, 0.22),
+                        Some(t.danger),
+                    );
                 } else if selected {
-                    round_rect(dc, row, self.s(6), SELECTED, None);
+                    round_rect(dc, row, self.s(6), t.selected, None);
                     let mid = top + row_h / 2;
                     round_rect(
                         dc,
@@ -702,15 +696,15 @@ impl Popup {
                             bottom: mid + self.s(9),
                         },
                         self.s(1),
-                        ACCENT,
+                        t.accent,
                         None,
                     );
                 }
-                let fg = if armed { DANGER } else { TEXT };
+                let fg = if armed { t.danger } else { t.text };
                 draw_text(
                     dc,
                     fonts.glyph,
-                    if armed { DANGER } else { SUBTLE },
+                    if armed { t.danger } else { t.subtle },
                     &action.glyph().to_string(),
                     RECT {
                         left: row.left + self.s(10),
@@ -741,7 +735,7 @@ impl Popup {
                     },
                     DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
                 );
-                round_rect(dc, chip, self.s(4), CHIP, None);
+                round_rect(dc, chip, self.s(4), t.chip, None);
                 draw_text(
                     dc,
                     fonts.small,
@@ -762,12 +756,12 @@ impl Popup {
                     right: w,
                     bottom: hint_top + 1,
                 },
-                LINE,
+                t.line,
             );
             draw_text(
                 dc,
                 fonts.small,
-                if self.menu.armed { DANGER } else { SUBTLE },
+                if self.menu.armed { t.danger } else { t.subtle },
                 &self.menu.hint(),
                 RECT {
                     left: self.s(16),

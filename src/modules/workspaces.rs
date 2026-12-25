@@ -12,11 +12,10 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use windows::core::{w, BOOL, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, COLORREF, ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, RECT, WPARAM,
+    CloseHandle, ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DWM_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint,
@@ -54,8 +53,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::launcher::windows as open_windows;
 use super::Module;
 use crate::config::Config;
-use crate::ui::{draw_text, fill, font, round_rect, text_width, ACCENT, BG, DANGER, SUBTLE, TEXT};
-use crate::util::{rgb, scale, wide};
+use crate::ui::{draw_text, fill, font, round_rect, text_width};
+use crate::util::{scale, wide};
 
 const CLASS: PCWSTR = w!("RustToysWorkspaces");
 /// One-shot: the restore stops waiting for apps that have not opened a window.
@@ -76,8 +75,6 @@ const ROW_H: i32 = 48;
 const PAD: i32 = 6;
 const HINT_H: i32 = 28;
 
-const SELECTED: COLORREF = rgb(0x34, 0x34, 0x34);
-const LINE: COLORREF = rgb(0x38, 0x38, 0x38);
 const GLYPH: char = '\u{E7C4}'; // TaskView
 const GLYPH_ADD: char = '\u{E710}';
 
@@ -930,13 +927,7 @@ impl State {
                 &corners as *const _ as *const _,
                 size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
             );
-            let dark: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                4,
-            );
+            crate::ui::apply_window_theme(hwnd);
         }
         true
     }
@@ -1440,6 +1431,7 @@ impl State {
     }
 
     fn paint(&self) {
+        let t = crate::ui::theme();
         let Some(fonts) = &self.fonts else { return };
         unsafe {
             let mut ps = PAINTSTRUCT::default();
@@ -1450,7 +1442,7 @@ impl State {
             let dc = CreateCompatibleDC(Some(hdc));
             let bmp = CreateCompatibleBitmap(hdc, w, h);
             let old = SelectObject(dc, bmp.into());
-            fill(dc, rc, BG);
+            fill(dc, rc, t.bg);
             SetBkMode(dc, TRANSPARENT);
 
             // Header.
@@ -1458,7 +1450,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.glyph,
-                ACCENT,
+                t.accent,
                 &GLYPH.to_string(),
                 RECT {
                     left: self.s(14),
@@ -1471,7 +1463,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.header,
-                TEXT,
+                t.text,
                 "Workspaces",
                 RECT {
                     left: self.s(48),
@@ -1488,7 +1480,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.small,
-                SUBTLE,
+                t.subtle,
                 &saved,
                 RECT {
                     left: w - self.s(140),
@@ -1506,7 +1498,7 @@ impl State {
                     right: w,
                     bottom: header_h,
                 },
-                LINE,
+                t.line,
             );
 
             // Rows.
@@ -1522,7 +1514,7 @@ impl State {
                     bottom: top + row_h,
                 };
                 if row == self.selected {
-                    round_rect(dc, r, self.s(6), SELECTED, None);
+                    round_rect(dc, r, self.s(6), t.selected, None);
                     let mid = top + row_h / 2;
                     round_rect(
                         dc,
@@ -1533,7 +1525,7 @@ impl State {
                             bottom: mid + self.s(9),
                         },
                         self.s(1),
-                        ACCENT,
+                        t.accent,
                         None,
                     );
                 }
@@ -1541,7 +1533,7 @@ impl State {
                 draw_text(
                     dc,
                     fonts.glyph,
-                    if row == 0 { ACCENT } else { SUBTLE },
+                    if row == 0 { t.accent } else { t.subtle },
                     &glyph.to_string(),
                     RECT {
                         left: r.left + self.s(10),
@@ -1566,7 +1558,7 @@ impl State {
                         draw_text(
                             dc,
                             fonts.title,
-                            SUBTLE,
+                            t.subtle,
                             "Name of the workspace",
                             title_rect,
                             DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
@@ -1575,7 +1567,7 @@ impl State {
                     } else {
                         let width = text_width(dc, fonts.title, &title);
                         let align = if width > right - left { DT_RIGHT } else { DT_LEFT };
-                        draw_text(dc, fonts.title, TEXT, &title, title_rect, align | DT_VCENTER);
+                        draw_text(dc, fonts.title, t.text, &title, title_rect, align | DT_VCENTER);
                         (left + width).min(right)
                     };
                     let mid = (title_rect.top + title_rect.bottom) / 2;
@@ -1587,13 +1579,13 @@ impl State {
                             right: caret_x + 1 + self.s(2).max(1),
                             bottom: mid + self.s(9),
                         },
-                        ACCENT,
+                        t.accent,
                     );
                 } else {
                     draw_text(
                         dc,
                         fonts.title,
-                        if warning { DANGER } else { TEXT },
+                        if warning { t.danger } else { t.text },
                         &title,
                         title_rect,
                         DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
@@ -1602,7 +1594,7 @@ impl State {
                 draw_text(
                     dc,
                     fonts.small,
-                    SUBTLE,
+                    t.subtle,
                     &subtitle,
                     RECT {
                         left,
@@ -1630,7 +1622,7 @@ impl State {
                         bottom: y + thumb,
                     },
                     self.s(1),
-                    LINE,
+                    t.line,
                     None,
                 );
             }
@@ -1645,7 +1637,7 @@ impl State {
                     right: w,
                     bottom: hint_top + 1,
                 },
-                LINE,
+                t.line,
             );
             let hint = match self.mode {
                 Mode::List => "Enter restores  ·  Del deletes  ·  Esc closes",
@@ -1655,7 +1647,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.small,
-                SUBTLE,
+                t.subtle,
                 hint,
                 RECT {
                     left: self.s(16),

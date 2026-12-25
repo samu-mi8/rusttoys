@@ -25,10 +25,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::zones::{self, Grid, Template};
 use super::Monitor;
-use crate::ui::{
-    contains, draw_text, fill, font, round_rect, ACCENT, BG, CARD, CHIP, CHIP_HOVER, SUBTLE, TEXT,
-};
-use crate::util::{rgb, scale};
+use crate::ui::{contains, draw_text, fill, font, round_rect};
+use crate::util::scale;
 
 const CLASS: PCWSTR = w!("RustToysLayoutChooser");
 
@@ -167,6 +165,7 @@ pub fn open(monitor: Monitor, choices: Vec<(Template, Grid)>, current: Template)
             &pref as *const _ as *const _,
             size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
         );
+        crate::ui::apply_window_theme(hwnd);
         let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, size.0, size.1, SWP_SHOWWINDOW);
         let _ = SetForegroundWindow(hwnd);
     }
@@ -201,6 +200,7 @@ impl Chooser {
     }
 
     fn paint(&self, dc: HDC) {
+        let t = crate::ui::theme();
         let (w, h) = self.size;
         unsafe {
             let mem = CreateCompatibleDC(Some(dc));
@@ -215,7 +215,7 @@ impl Chooser {
                     right: w,
                     bottom: h,
                 },
-                BG,
+                t.bg,
             );
             let m = self.s(MARGIN);
             let title = format!("Window layout for {}", self.monitor.name);
@@ -228,7 +228,7 @@ impl Chooser {
             draw_text(
                 mem,
                 self.title_font,
-                TEXT,
+                t.text,
                 &title,
                 line(self.s(12), self.s(36)),
                 DT_LEFT | DT_VCENTER,
@@ -236,7 +236,7 @@ impl Chooser {
             draw_text(
                 mem,
                 self.font,
-                SUBTLE,
+                t.subtle,
                 "Drag a window with Shift held to snap it  ·  Ctrl+Shift spans zones",
                 line(self.s(34), self.s(52)),
                 DT_LEFT | DT_VCENTER,
@@ -244,8 +244,12 @@ impl Chooser {
             for (i, (template, grid)) in self.choices.iter().enumerate() {
                 let card = self.cards[i];
                 let current = *template == self.current;
-                let bg = if self.hover == Some(i) { CHIP_HOVER } else { CARD };
-                round_rect(mem, card, self.s(6), bg, current.then_some(ACCENT));
+                let bg = if self.hover == Some(i) {
+                    t.chip_hover
+                } else {
+                    t.card
+                };
+                round_rect(mem, card, self.s(6), bg, current.then_some(t.accent));
                 if current {
                     // A 2 px accent outline.
                     let inner = RECT {
@@ -254,7 +258,7 @@ impl Chooser {
                         right: card.right - 1,
                         bottom: card.bottom - 1,
                     };
-                    round_rect(mem, inner, self.s(6), bg, Some(ACCENT));
+                    round_rect(mem, inner, self.s(6), bg, Some(t.accent));
                 }
                 let p = self.s(PAD);
                 let thumb = RECT {
@@ -263,8 +267,8 @@ impl Chooser {
                     right: card.right - p,
                     bottom: card.bottom - self.s(LABEL_H),
                 };
-                fill(mem, thumb, CHIP);
-                let zone_color = if current { ACCENT } else { rgb(0x6A, 0x6A, 0x6A) };
+                fill(mem, thumb, t.chip);
+                let zone_color = if current { t.accent } else { t.subtle };
                 for z in zones::zones(grid, thumb, self.s(ZONE_GAP)) {
                     fill(mem, z, zone_color);
                 }
@@ -275,7 +279,7 @@ impl Chooser {
                 draw_text(
                     mem,
                     self.font,
-                    TEXT,
+                    t.text,
                     template.label(),
                     label,
                     DT_CENTER | DT_VCENTER,

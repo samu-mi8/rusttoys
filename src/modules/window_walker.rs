@@ -8,10 +8,9 @@
 use std::collections::HashMap;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DWM_WINDOW_CORNER_PREFERENCE,
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint,
@@ -39,8 +38,8 @@ use super::launcher::windows::{enumerate, OpenWindow};
 use super::launcher::{draw_bitmap, load_icon};
 use super::Module;
 use crate::config::Config;
-use crate::ui::{draw_text, fill, font, round_rect, text_width, ACCENT, BG, SUBTLE, TEXT};
-use crate::util::{rgb, scale};
+use crate::ui::{draw_text, fill, font, round_rect, text_width};
+use crate::util::scale;
 
 const CLASS: PCWSTR = w!("RustToysWindowWalker");
 /// After a window is asked to close, the list is taken again once it had time to go
@@ -55,9 +54,6 @@ const ROW_H: i32 = 52;
 const PAD: i32 = 8;
 const ICON: i32 = 32;
 const HINT_H: i32 = 30;
-
-const SELECTED: COLORREF = rgb(0x34, 0x34, 0x34);
-const LINE: COLORREF = rgb(0x38, 0x38, 0x38);
 
 // Segoe Fluent Icons glyphs.
 const GLYPH_SEARCH: char = '\u{E721}';
@@ -262,13 +258,7 @@ impl State {
                 &corners as *const _ as *const _,
                 size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
             );
-            let dark: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                size_of::<i32>() as u32,
-            );
+            crate::ui::apply_window_theme(hwnd);
         }
         true
     }
@@ -570,6 +560,7 @@ impl State {
     }
 
     fn paint(&mut self) {
+        let t = crate::ui::theme();
         if self.fonts.is_none() {
             return;
         }
@@ -584,7 +575,7 @@ impl State {
             let dc = CreateCompatibleDC(Some(hdc));
             let bmp = CreateCompatibleBitmap(hdc, w, h);
             let old = SelectObject(dc, bmp.into());
-            fill(dc, rc, BG);
+            fill(dc, rc, t.bg);
             SetBkMode(dc, TRANSPARENT);
             self.paint_search(dc, w);
             self.paint_rows(dc, w);
@@ -599,12 +590,13 @@ impl State {
     }
 
     fn paint_search(&self, dc: HDC, w: i32) {
+        let t = crate::ui::theme();
         let Some(fonts) = &self.fonts else { return };
         let input_h = self.s(INPUT_H);
         draw_text(
             dc,
             fonts.glyph,
-            SUBTLE,
+            t.subtle,
             &GLYPH_SEARCH.to_string(),
             RECT {
                 left: self.s(18),
@@ -621,7 +613,7 @@ impl State {
         draw_text(
             dc,
             fonts.subtitle,
-            SUBTLE,
+            t.subtle,
             &count,
             RECT {
                 left: text_right,
@@ -635,7 +627,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.query,
-                SUBTLE,
+                t.subtle,
                 "Search open windows",
                 RECT {
                     left: text_left,
@@ -657,7 +649,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.query,
-                TEXT,
+                t.text,
                 &self.query,
                 RECT {
                     left: text_left,
@@ -678,7 +670,7 @@ impl State {
                 right: caret_x + 1 + self.s(2).max(1),
                 bottom: input_h / 2 + half,
             },
-            ACCENT,
+            t.accent,
         );
         fill(
             dc,
@@ -688,11 +680,12 @@ impl State {
                 right: w,
                 bottom: input_h,
             },
-            LINE,
+            t.line,
         );
     }
 
     fn paint_rows(&mut self, dc: HDC, w: i32) {
+        let t = crate::ui::theme();
         let row_h = self.s(ROW_H);
         let list_top = self.s(INPUT_H + PAD);
         let icon = self.s(ICON);
@@ -706,7 +699,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.title,
-                SUBTLE,
+                t.subtle,
                 text,
                 RECT {
                     left: self.s(PAD + 14),
@@ -728,7 +721,7 @@ impl State {
                 bottom: top + row_h,
             };
             if idx == self.selected {
-                round_rect(dc, row, self.s(6), SELECTED, None);
+                round_rect(dc, row, self.s(6), t.selected, None);
                 let mid = top + row_h / 2;
                 round_rect(
                     dc,
@@ -739,7 +732,7 @@ impl State {
                         bottom: mid + self.s(9),
                     },
                     self.s(2),
-                    ACCENT,
+                    t.accent,
                     None,
                 );
             }
@@ -758,7 +751,7 @@ impl State {
                 None => draw_text(
                     dc,
                     fonts.glyph,
-                    TEXT,
+                    t.text,
                     &GLYPH_WINDOW.to_string(),
                     RECT {
                         left: icon_x,
@@ -775,7 +768,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.title,
-                TEXT,
+                t.text,
                 &e.win.title,
                 RECT {
                     left: tl,
@@ -788,7 +781,7 @@ impl State {
             draw_text(
                 dc,
                 fonts.subtitle,
-                SUBTLE,
+                t.subtle,
                 &subtitle(&e.win.process, e.minimized),
                 RECT {
                     left: tl,
@@ -816,13 +809,14 @@ impl State {
                     bottom: y + thumb,
                 },
                 self.s(2),
-                LINE,
+                t.line,
                 None,
             );
         }
     }
 
     fn paint_hints(&self, dc: HDC, w: i32, h: i32) {
+        let t = crate::ui::theme();
         let Some(fonts) = &self.fonts else { return };
         let hint_top = h - self.s(HINT_H);
         fill(
@@ -833,12 +827,12 @@ impl State {
                 right: w,
                 bottom: hint_top + 1,
             },
-            LINE,
+            t.line,
         );
         draw_text(
             dc,
             fonts.subtitle,
-            SUBTLE,
+            t.subtle,
             "Enter switches  ·  Ctrl+W or Del closes the window  ·  Esc hides",
             RECT {
                 left: self.s(20),

@@ -22,10 +22,10 @@ pub mod quick_accent;
 pub mod screen_ruler;
 pub mod text_extractor;
 pub mod text_snippets;
-pub mod window_walker;
-pub mod zoom;
-pub mod workspaces;
 pub mod window_layouts;
+pub mod window_walker;
+pub mod workspaces;
+pub mod zoom;
 
 use crate::config::Config;
 

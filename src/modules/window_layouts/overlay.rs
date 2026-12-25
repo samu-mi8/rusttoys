@@ -21,15 +21,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::ui::{draw_text, fill, font, ACCENT, TEXT};
+use crate::ui::{draw_text, fill, font};
 use crate::util::{rgb, scale};
 
 const CLASS: PCWSTR = w!("RustToysZones");
 /// Painted where the overlay is see-through (colour-keyed away).
 const KEY: COLORREF = rgb(255, 0, 255);
-const ZONE: COLORREF = rgb(0x26, 0x26, 0x26);
-const ZONE_BORDER: COLORREF = rgb(0x70, 0x70, 0x70);
-const ACTIVE: COLORREF = rgb(0x1E, 0x5F, 0x82);
 /// Opacity of the whole overlay, 0-255.
 const OPACITY: u8 = 190;
 /// Zone borders, at 96 DPI.
@@ -172,6 +169,14 @@ impl Overlay {
     }
 
     fn paint(&self, dc: HDC, clip: RECT) {
+        let t = crate::ui::theme();
+        // The colour key must never be a colour the zones are drawn with.
+        let accent = if t.accent == KEY {
+            rgb(254, 0, 255)
+        } else {
+            t.accent
+        };
+        let lit_fill = crate::theme::mix(t.card, accent, 0.4);
         let (cw, ch) = (clip.right - clip.left, clip.bottom - clip.top);
         if cw <= 0 || ch <= 0 {
             return;
@@ -192,7 +197,7 @@ impl Overlay {
                 },
                 KEY,
             );
-            let t = scale(BORDER, self.dpi);
+            let bw = scale(BORDER, self.dpi);
             for (i, z) in self.zones.iter().enumerate() {
                 let l = self.local(*z);
                 let r = RECT {
@@ -205,18 +210,18 @@ impl Overlay {
                     continue;
                 }
                 let lit = self.highlight.contains(&i);
-                fill(mem, r, if lit { ACCENT } else { ZONE_BORDER });
+                // Zones follow the theme; the highlighted ones take the accent.\n                fill(mem, r, if lit { accent } else { t.subtle });
                 let inner = RECT {
-                    left: r.left + t,
-                    top: r.top + t,
-                    right: r.right - t,
-                    bottom: r.bottom - t,
+                    left: r.left + bw,
+                    top: r.top + bw,
+                    right: r.right - bw,
+                    bottom: r.bottom - bw,
                 };
-                fill(mem, inner, if lit { ACTIVE } else { ZONE });
+                fill(mem, inner, if lit { lit_fill } else { t.card });
                 draw_text(
                     mem,
                     self.font,
-                    TEXT,
+                    t.text,
                     &(i + 1).to_string(),
                     r,
                     DT_CENTER | DT_VCENTER,

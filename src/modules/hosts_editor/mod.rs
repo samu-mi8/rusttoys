@@ -19,9 +19,6 @@ use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, COLORREF, ERROR_CANCELLED, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::{
-    DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint, GetDC,
     GetMonitorInfoW, InvalidateRect, MonitorFromPoint, ReleaseDC, SelectObject, SetBkMode, DT_CENTER,
@@ -57,10 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::Module;
 use crate::config::Config;
-use crate::ui::{
-    draw_text, fill, font, round_rect, text_width, ACCENT, ACCENT_TEXT, BG, CARD, CHIP, CHIP_HOVER, DANGER,
-    SUBTLE, TEXT,
-};
+use crate::ui::{draw_text, fill, font, round_rect, text_width};
 use crate::util::{app_icon, clipboard_text, rgb, scale, wide};
 use parse::{Entry, HostsFile, Problem};
 
@@ -81,9 +75,6 @@ const EXIT_BACKUP: u32 = 3;
 const EXIT_WRITE: u32 = 4;
 const CANCELLED: u32 = ERROR_CANCELLED.0;
 const LAUNCH_FAILED: u32 = u32::MAX;
-
-const WARN: COLORREF = rgb(0xFF, 0xC8, 0x57);
-const SELECTED: COLORREF = rgb(0x36, 0x36, 0x36);
 
 // Layout, in 96-DPI pixels.
 const WIDTH: i32 = 860;
@@ -185,24 +176,57 @@ impl SaveError {
     }
 }
 
+/// How a status message is coloured: kept as a role, not a colour, so a theme change
+/// repaints it correctly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Ok,
+    Quiet,
+    Warn,
+    Error,
+}
+
+impl Tone {
+    fn color(self, t: &crate::theme::Theme) -> COLORREF {
+        match self {
+            Tone::Ok => t.accent,
+            Tone::Quiet => t.subtle,
+            Tone::Warn => warn_color(t),
+            Tone::Error => t.danger,
+        }
+    }
+}
+
+/// Amber for warnings: bright on the dark theme, dark enough to read on the light one.
+fn warn_color(t: &crate::theme::Theme) -> COLORREF {
+    if t.dark {
+        rgb(0xFF, 0xC8, 0x57)
+    } else {
+        rgb(0x9A, 0x67, 0x00)
+    }
+}
+
 /// Message for the result of a save, from the helper's exit code.
-fn save_result_message(code: u32) -> (String, COLORREF) {
+fn save_result_message(code: u32) -> (String, Tone) {
     match code {
         EXIT_OK => (
             format!("Saved. The previous version is in {BACKUP_NAME}, next to hosts."),
-            ACCENT,
+            Tone::Ok,
         ),
-        CANCELLED => ("Not saved: administrator approval was declined.".into(), WARN),
+        CANCELLED => (
+            "Not saved: administrator approval was declined.".into(),
+            Tone::Warn,
+        ),
         LAUNCH_FAILED => (
             "Not saved: could not start the administrator helper.".into(),
-            DANGER,
+            Tone::Error,
         ),
-        EXIT_BAD_FILE => (SaveError::BadFile.message(), DANGER),
-        EXIT_BACKUP => (SaveError::Backup(String::new()).message(), DANGER),
-        EXIT_WRITE => (SaveError::Write(String::new()).message(), DANGER),
+        EXIT_BAD_FILE => (SaveError::BadFile.message(), Tone::Error),
+        EXIT_BACKUP => (SaveError::Backup(String::new()).message(), Tone::Error),
+        EXIT_WRITE => (SaveError::Write(String::new()).message(), Tone::Error),
         other => (
             format!("Not saved: the administrator helper failed (code {other})."),
-            DANGER,
+            Tone::Error,
         ),
     }
 }
@@ -547,7 +571,7 @@ struct Window {
     /// Set after warning that the file changed on disk: the next Save overwrites it.
     overwrite: bool,
     /// Outcome of the last action, shown in the footer until the next edit.
-    message: Option<(String, COLORREF)>,
+    message: Option<(String, Tone)>,
 }
 
 const STYLE: windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
@@ -625,15 +649,7 @@ impl Window {
             WINDOW.store(me, Ordering::Relaxed);
             let win = &mut *me;
             win.hwnd = hwnd;
-            let dark: i32 = 1;
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                &dark as *const _ as *const _,
-                4,
-            );
-            let caption = BG;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const _ as *const _, 4);
+            crate::ui::apply_window_theme(hwnd);
             SendMessageW(
                 hwnd,
                 WM_SETICON,
@@ -869,7 +885,7 @@ impl Window {
 
     fn revert(&mut self) {
         self.load();
-        self.message = Some(("Reloaded from disk.".into(), SUBTLE));
+        self.message = Some(("Reloaded from disk.".into(), Tone::Quiet));
     }
 
     fn save(&mut self) {
@@ -881,7 +897,10 @@ impl Window {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => {
-                self.message = Some((format!("Not saved: cannot read the hosts file ({e})."), DANGER));
+                self.message = Some((
+                    format!("Not saved: cannot read the hosts file ({e})."),
+                    Tone::Error,
+                ));
                 return self.refresh();
             }
         };
@@ -891,7 +910,7 @@ impl Window {
                 "The hosts file changed on disk since it was opened: Save again to overwrite it, \
                  or Revert to load the new version."
                     .into(),
-                WARN,
+                Tone::Warn,
             ));
             return self.refresh();
         }
@@ -900,7 +919,7 @@ impl Window {
             match replace_hosts(&self.path, &bytes) {
                 Ok(()) => self.saved(EXIT_OK),
                 Err(e) => {
-                    self.message = Some((e.message(), DANGER));
+                    self.message = Some((e.message(), Tone::Error));
                     self.refresh();
                 }
             }
@@ -909,7 +928,10 @@ impl Window {
         let temp = match write_temp(&bytes) {
             Ok(p) => p,
             Err(e) => {
-                self.message = Some((format!("Not saved: cannot write a temporary file ({e})."), DANGER));
+                self.message = Some((
+                    format!("Not saved: cannot write a temporary file ({e})."),
+                    Tone::Error,
+                ));
                 return self.refresh();
             }
         };
@@ -1342,18 +1364,26 @@ impl Window {
 
     /// `primary` buttons are filled with the accent; disabled ones are dimmed.
     fn button(&self, dc: HDC, r: RECT, label: &str, hovered: bool, primary: bool, enabled: bool) {
+        let t = crate::ui::theme();
         let (bg, fg) = match (enabled, primary, hovered) {
-            (false, _, _) => (CARD, SUBTLE),
-            (true, true, _) => (ACCENT, ACCENT_TEXT),
-            (true, false, true) => (CHIP_HOVER, TEXT),
-            (true, false, false) => (CHIP, TEXT),
+            (false, _, _) => (t.card, t.subtle),
+            (true, true, _) => (t.accent, t.accent_text),
+            (true, false, true) => (t.chip_hover, t.text),
+            (true, false, false) => (t.chip, t.text),
         };
         round_rect(dc, r, self.s(5), bg, None);
         draw_text(dc, self.fonts.body, fg, label, r, DT_CENTER | DT_VCENTER);
     }
 
     fn draw_field(&self, dc: HDC, r: RECT, field: &TextField, placeholder: &str, focused: bool) {
-        round_rect(dc, r, self.s(5), CHIP, Some(if focused { ACCENT } else { CHIP }));
+        let t = crate::ui::theme();
+        round_rect(
+            dc,
+            r,
+            self.s(5),
+            t.chip,
+            Some(if focused { t.accent } else { t.chip }),
+        );
         let inner = RECT {
             left: r.left + self.s(10),
             right: r.right - self.s(10),
@@ -1363,7 +1393,7 @@ impl Window {
             draw_text(
                 dc,
                 self.fonts.body,
-                SUBTLE,
+                t.subtle,
                 placeholder,
                 inner,
                 DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
@@ -1375,7 +1405,7 @@ impl Window {
             draw_text(
                 dc,
                 self.fonts.body,
-                TEXT,
+                t.text,
                 &field.text[start..],
                 inner,
                 DT_LEFT | DT_VCENTER,
@@ -1392,18 +1422,18 @@ impl Window {
                     right: caret_x + self.s(1).max(1),
                     bottom: mid + self.s(8),
                 },
-                ACCENT,
+                t.accent,
             );
         }
     }
 
     /// The footer's status line: what happened last, or what is wrong.
-    fn status(&self) -> (String, COLORREF) {
+    fn status(&self) -> (String, Tone) {
         if self.saving {
-            return ("Saving: waiting for administrator approval…".into(), SUBTLE);
+            return ("Saving: waiting for administrator approval…".into(), Tone::Quiet);
         }
         if let Some(e) = &self.load_error {
-            return (e.clone(), DANGER);
+            return (e.clone(), Tone::Error);
         }
         if let Some(m) = &self.message {
             return m.clone();
@@ -1416,16 +1446,17 @@ impl Window {
             .and_then(|l| self.problems.get(&l))
             .and_then(|p| p.first())
         {
-            return (p.message(), WARN);
+            return (p.message(), Tone::Warn);
         }
         match self.problems.len() {
-            0 => (String::new(), SUBTLE),
-            1 => ("1 entry has a warning".into(), WARN),
-            n => (format!("{n} entries have warnings"), WARN),
+            0 => (String::new(), Tone::Quiet),
+            1 => ("1 entry has a warning".into(), Tone::Warn),
+            n => (format!("{n} entries have warnings"), Tone::Warn),
         }
     }
 
     fn paint(&self) {
+        let t = crate::ui::theme();
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(self.hwnd, &mut ps);
@@ -1433,7 +1464,7 @@ impl Window {
             let dc = CreateCompatibleDC(Some(hdc));
             let bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
             let old = SelectObject(dc, bmp.into());
-            fill(dc, rc, BG);
+            fill(dc, rc, t.bg);
             SetBkMode(dc, TRANSPARENT);
             self.paint_header(dc, rc);
             self.paint_rows(dc, rc);
@@ -1448,6 +1479,7 @@ impl Window {
     }
 
     fn paint_header(&self, dc: HDC, rc: RECT) {
+        let t = crate::ui::theme();
         let m = self.s(MARGIN);
         let title = RECT {
             left: m,
@@ -1455,12 +1487,12 @@ impl Window {
             right: rc.right - m,
             bottom: self.s(42),
         };
-        draw_text(dc, self.fonts.title, TEXT, TITLE, title, DT_LEFT | DT_VCENTER);
+        draw_text(dc, self.fonts.title, t.text, TITLE, title, DT_LEFT | DT_VCENTER);
         if self.dirty {
             draw_text(
                 dc,
                 self.fonts.body,
-                WARN,
+                warn_color(&t),
                 "\u{25CF}  Unsaved changes",
                 title,
                 DT_RIGHT | DT_VCENTER,
@@ -1483,11 +1515,18 @@ impl Window {
             right: rc.right - m,
             bottom: self.s(60),
         };
-        draw_text(dc, self.fonts.small, SUBTLE, &counts, line, DT_RIGHT | DT_VCENTER);
         draw_text(
             dc,
             self.fonts.small,
-            SUBTLE,
+            t.subtle,
+            &counts,
+            line,
+            DT_RIGHT | DT_VCENTER,
+        );
+        draw_text(
+            dc,
+            self.fonts.small,
+            t.subtle,
             &self.path.display().to_string(),
             RECT {
                 right: line.right - counts_w - self.s(16),
@@ -1529,11 +1568,12 @@ impl Window {
             (c.hosts, "Host names", DT_LEFT),
             (c.comment, "Comment", DT_LEFT),
         ] {
-            draw_text(dc, self.fonts.small, SUBTLE, label, r, fmt | DT_VCENTER);
+            draw_text(dc, self.fonts.small, t.subtle, label, r, fmt | DT_VCENTER);
         }
     }
 
     fn paint_rows(&self, dc: HDC, rc: RECT) {
+        let t = crate::ui::theme();
         let m = self.s(MARGIN);
         if self.rows.is_empty() {
             let text = if self.load_error.is_some() {
@@ -1544,11 +1584,11 @@ impl Window {
                 "No entry matches the filter."
             };
             let r = self.row_rect(0);
-            round_rect(dc, r, self.s(6), CARD, None);
+            round_rect(dc, r, self.s(6), t.card, None);
             draw_text(
                 dc,
                 self.fonts.body,
-                SUBTLE,
+                t.subtle,
                 text,
                 RECT {
                     left: r.left + self.s(16),
@@ -1566,19 +1606,19 @@ impl Window {
             let r = self.row_rect(v);
             let editing = self.draft.as_ref().is_some_and(|d| d.line == Some(line));
             let bg = if self.selected == Some(line) || editing {
-                SELECTED
+                t.selected
             } else {
-                CARD
+                t.card
             };
-            round_rect(dc, r, self.s(6), bg, if editing { Some(ACCENT) } else { None });
+            round_rect(dc, r, self.s(6), bg, if editing { Some(t.accent) } else { None });
             let c = self.columns(r);
 
             if e.enabled {
-                round_rect(dc, c.check, self.s(4), ACCENT, None);
+                round_rect(dc, c.check, self.s(4), t.accent, None);
                 draw_text(
                     dc,
                     self.fonts.glyph,
-                    ACCENT_TEXT,
+                    t.accent_text,
                     "\u{E73E}", // CheckMark
                     c.check,
                     DT_CENTER | DT_VCENTER,
@@ -1590,35 +1630,35 @@ impl Window {
                     c.check,
                     self.s(4),
                     bg,
-                    Some(if hovered { TEXT } else { SUBTLE }),
+                    Some(if hovered { t.text } else { t.subtle }),
                 );
             }
 
             let problems = self.problems.get(&line);
             let bad_address = problems.is_some_and(|p| p.contains(&Problem::InvalidAddress));
             let main = if !e.enabled {
-                SUBTLE
+                t.subtle
             } else if bad_address {
-                DANGER
+                t.danger
             } else {
-                TEXT
+                t.text
             };
             let fmt = DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS;
             draw_text(dc, self.fonts.body, main, &e.address, c.address, fmt);
             draw_text(
                 dc,
                 self.fonts.body,
-                if e.enabled { TEXT } else { SUBTLE },
+                if e.enabled { t.text } else { t.subtle },
                 &e.hosts.join("  "),
                 c.hosts,
                 fmt,
             );
-            draw_text(dc, self.fonts.small, SUBTLE, &e.comment, c.comment, fmt);
+            draw_text(dc, self.fonts.small, t.subtle, &e.comment, c.comment, fmt);
             if problems.is_some() {
                 draw_text(
                     dc,
                     self.fonts.glyph,
-                    WARN,
+                    warn_color(&t),
                     "\u{E7BA}", // Warning
                     c.warn,
                     DT_CENTER | DT_VCENTER,
@@ -1640,14 +1680,14 @@ impl Window {
                             bottom: rect.bottom - pad,
                         },
                         self.s(4),
-                        CHIP_HOVER,
+                        t.chip_hover,
                         None,
                     );
                 }
                 let color = match (hovered, hit) {
-                    (true, Hit::Delete(_)) => DANGER,
-                    (true, _) => TEXT,
-                    _ => SUBTLE,
+                    (true, Hit::Delete(_)) => t.danger,
+                    (true, _) => t.text,
+                    _ => t.subtle,
                 };
                 draw_text(dc, self.fonts.glyph, color, glyph, rect, DT_CENTER | DT_VCENTER);
             }
@@ -1662,7 +1702,7 @@ impl Window {
             draw_text(
                 dc,
                 self.fonts.small,
-                SUBTLE,
+                t.subtle,
                 &shown,
                 RECT {
                     left: m,
@@ -1676,6 +1716,7 @@ impl Window {
     }
 
     fn paint_panel(&self, dc: HDC, rc: RECT) {
+        let t = crate::ui::theme();
         let Some(d) = &self.draft else { return };
         let top = self.list_bottom();
         fill(
@@ -1686,7 +1727,7 @@ impl Window {
                 right: rc.right,
                 bottom: self.footer_top(),
             },
-            CARD,
+            t.card,
         );
         let (fields, cancel, apply) = self.panel_rects();
         let title = if d.line.is_some() {
@@ -1711,7 +1752,7 @@ impl Window {
             draw_text(
                 dc,
                 self.fonts.small,
-                SUBTLE,
+                t.subtle,
                 &text,
                 label,
                 DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
@@ -1727,12 +1768,12 @@ impl Window {
         // Live check of the draft: what stops it, or what is worth knowing.
         let entry = d.entry();
         let (note, color) = match d.error {
-            Some(e) => (e.to_string(), DANGER),
+            Some(e) => (e.to_string(), t.danger),
             None => match self.hosts.problems_for(&entry, d.line).first() {
-                Some(p) => (p.message(), WARN),
+                Some(p) => (p.message(), warn_color(&t)),
                 None => (
                     "Enter applies, Esc cancels. Nothing is written until you save.".into(),
-                    SUBTLE,
+                    t.subtle,
                 ),
             },
         };
@@ -1756,7 +1797,9 @@ impl Window {
 
     fn paint_footer(&self, dc: HDC) {
         let (status, revert, save) = self.footer_rects();
-        let (text, color) = self.status();
+        let t = crate::ui::theme();
+        let (text, tone) = self.status();
+        let color = tone.color(&t);
         draw_text(
             dc,
             self.fonts.small,

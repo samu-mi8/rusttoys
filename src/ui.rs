@@ -18,8 +18,7 @@
 //! `t.border` (popup outlines), `t.card_border`, `t.danger_text`. For a window with a
 //! frame, replace the `DWMWA_USE_IMMERSIVE_DARK_MODE` / `DWMWA_CAPTION_COLOR` calls with
 //! `ui::apply_window_theme(hwnd)`; the host re-applies it and repaints every open
-//! RustToys window when the theme changes. The constants below are the old dark palette,
-//! kept (deprecated) only so unmigrated code still builds.
+//! RustToys window when the theme changes.
 
 pub use crate::theme::{apply_to_window as apply_window_theme, theme};
 
@@ -34,35 +33,7 @@ use windows::Win32::Graphics::Gdi::{
     OUT_DEFAULT_PRECIS, PS_SOLID, SRCCOPY,
 };
 
-use crate::util::{rgb, scale, utf16};
-
-#[deprecated(note = "use `ui::theme().bg`")]
-#[allow(dead_code)]
-pub const BG: COLORREF = rgb(0x20, 0x20, 0x20);
-#[deprecated(note = "use `ui::theme().card`")]
-#[allow(dead_code)]
-pub const CARD: COLORREF = rgb(0x2B, 0x2B, 0x2B);
-#[deprecated(note = "use `ui::theme().chip`")]
-#[allow(dead_code)]
-pub const CHIP: COLORREF = rgb(0x3A, 0x3A, 0x3A);
-#[deprecated(note = "use `ui::theme().chip_hover`")]
-#[allow(dead_code)]
-pub const CHIP_HOVER: COLORREF = rgb(0x45, 0x45, 0x45);
-#[deprecated(note = "use `ui::theme().text`")]
-#[allow(dead_code)]
-pub const TEXT: COLORREF = rgb(0xF2, 0xF2, 0xF2);
-#[deprecated(note = "use `ui::theme().subtle`")]
-#[allow(dead_code)]
-pub const SUBTLE: COLORREF = rgb(0x9E, 0x9E, 0x9E);
-#[deprecated(note = "use `ui::theme().accent`")]
-#[allow(dead_code)]
-pub const ACCENT: COLORREF = rgb(0x60, 0xCD, 0xFF);
-#[deprecated(note = "use `ui::theme().accent_text`")]
-#[allow(dead_code)]
-pub const ACCENT_TEXT: COLORREF = rgb(0x00, 0x1A, 0x28);
-#[deprecated(note = "use `ui::theme().danger`")]
-#[allow(dead_code)]
-pub const DANGER: COLORREF = rgb(0xFF, 0x99, 0xA4);
+use crate::util::{scale, utf16};
 
 /// A font `px` pixels tall at 96 DPI, scaled to `dpi`.
 pub fn font(px: i32, weight: u32, face: PCWSTR, dpi: u32) -> HFONT {
