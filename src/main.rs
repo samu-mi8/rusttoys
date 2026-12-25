@@ -186,10 +186,17 @@ impl Host {
         unsafe {
             let _ = UnregisterHotKey(Some(self.hwnd), i as i32 + 1);
         }
+        if self.slots[i].module.owns_hotkey() {
+            self.slots[i].module.set_own_hotkey(None);
+        }
     }
 
     fn register(&mut self, i: usize) {
         self.unregister(i);
+        if self.slots[i].module.owns_hotkey() {
+            self.hand_over_hotkey(i);
+            return;
+        }
         let slot = &mut self.slots[i];
         slot.status = match (&slot.hotkey, slot.enabled, self.hotkeys_suspended) {
             (Some(text), true, false) => match hotkey::parse(text) {
@@ -204,6 +211,25 @@ impl Host {
             },
             // While the Settings window records a new combination, keep the old one
             // registered as "fine" so the list does not flash red.
+            (Some(_), true, true) => slot.status,
+            _ => HotkeyStatus::Off,
+        };
+    }
+
+    /// `register` for a module that registers its hotkey itself, only where it applies
+    /// (`Module::owns_hotkey`): it gets the combination, or `None` to release it.
+    fn hand_over_hotkey(&mut self, i: usize) {
+        let suspended = self.hotkeys_suspended;
+        let slot = &mut self.slots[i];
+        let parsed = slot.hotkey.as_deref().map(hotkey::parse);
+        let active = slot.enabled && !suspended;
+        slot.module.set_own_hotkey(match parsed {
+            Some(Some(hk)) if active => Some(hk),
+            _ => None,
+        });
+        slot.status = match (parsed, slot.enabled, suspended) {
+            (Some(Some(_)), true, false) => HotkeyStatus::Ok,
+            (Some(None), true, false) => HotkeyStatus::Invalid,
             (Some(_), true, true) => slot.status,
             _ => HotkeyStatus::Off,
         };

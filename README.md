@@ -38,6 +38,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Power Menu** | `Win+Ctrl+Alt+P` | Lock, sleep, hibernate, sign out, restart, shut down or turn the screen off, from the keyboard |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
+| **Peek** | `Ctrl+Space` (in File Explorer) | Previews the selected file without opening an app: pictures, text and code, PDFs and documents through the shell preview handlers; arrows walk the folder |
 | **Hosts File Editor** | — | Lists the entries of the `hosts` file: switch them on and off, add, edit, delete; asks for admin rights only to save (from the tray) |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
@@ -353,6 +354,43 @@ cubic scaling. JPEG, PNG, BMP, GIF and TIFF keep their format and metadata (EXIF
 orientation, colour profile); formats Windows can read but not write (HEIC, WebP, RAW…)
 become JPEG. Animated GIFs and multi-page TIFFs keep their first frame only.
 
+### Peek details
+
+Select a file (or folder) in File Explorer or on the desktop and press `Ctrl+Space`: a
+window opens with a preview, its title showing the name, size and date modified. The
+window is resizable and remembers its size (`peek.width` / `peek.height`, in pixels at 100%
+scaling); it follows the theme and the monitor's scaling.
+
+- `←` `→` (or `↑` `↓`) show the previous or next item of the same folder, folders first,
+  then files, in natural order (`file2` before `file10`), hidden and system files skipped.
+- `Space`, `Esc` or the hotkey again close it; `Enter` opens the file with its default app.
+  `PgUp` `PgDn` `Home` `End` and the mouse wheel scroll text.
+- **Pictures** (JPEG, PNG, GIF, BMP, TIFF, ICO, and WebP, HEIC or AVIF when their Windows
+  codecs are installed) are decoded with WIC on a worker thread, upright according to their
+  EXIF orientation, shrunk to the monitor's size and fitted to the window (never enlarged).
+  Icons show their largest size, GIFs their first frame.
+- **Text and code** (by extension, or any file without a preview handler that looks like
+  text) are shown in a monospace font with line numbers: UTF-8, UTF-16 (with or without a
+  byte order mark) or the ANSI code page, up to 512 KB. The bottom bar shows the encoding
+  and the number of lines.
+- **Everything else** (PDF, Word, Excel, PowerPoint, videos, fonts…) is shown by the
+  **preview handler** registered for its type, the same component Explorer's preview pane
+  uses. It runs out of process (in `prevhost.exe` or the handler's own server), so a
+  misbehaving handler cannot take RustToys down, and it is unloaded as soon as you move to
+  another file or close the window. Keys stay with Peek until you click into the preview;
+  inside it, handlers that cooperate pass `Esc`, `←`, `→` and `Enter` back to Peek.
+- Files without a handler, and folders, show their thumbnail or large icon with the type,
+  size and date; folders count their files, subfolders and total size in the background
+  (up to 200,000 entries).
+
+`Ctrl+Space` stays free for every other program (input methods, editors' autocompletion):
+the module registers it only while File Explorer or the desktop is the foreground window,
+following the foreground through a WinEvent hook (`EVENT_SYSTEM_FOREGROUND`), the only
+thing it holds while enabled. If another program holds the combination while Explorer is
+in front, a notification says so once. Explorer's own `Ctrl+Space` (select or deselect the
+focused item) gives way to Peek while the module is on. Workers, pictures and handlers exist only while
+the window is open. `--run peek "C:\file.pdf"` previews a given file.
+
 ### Power Menu details
 
 The hotkey opens a small menu in the middle of the monitor you are working on. Each action
@@ -410,9 +448,10 @@ its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. 
 `text_extractor`, `plain_paste`,
 `screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
 `find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `zoom`, `keyboard_manager`, `power_menu`,
-`hosts_editor`, `file_locksmith` and `image_resizer` (both take a path:
-`--run image_resizer "C:\photo.jpg"`), and `workspaces` (with a name it restores that
-workspace: `--run workspaces "Coding"`; without, it opens the list).
+`hosts_editor`, `file_locksmith`, `image_resizer` and `peek` (all three take a path:
+`--run image_resizer "C:\photo.jpg"`; `peek` without one previews the selection of the
+front File Explorer window), and `workspaces` (with a name it restores that workspace:
+`--run workspaces "Coding"`; without, it opens the list).
 
 ## Design
 
@@ -472,13 +511,18 @@ src/
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
     keyboard_manager.rs file_locksmith.rs image_resizer.rs power_menu.rs awake.rs zoom.rs
     workspaces.rs    save and restore window layouts (workspaces.ini)
+    peek/            Explorer selection and preview handlers (shell.rs), workers (load.rs),
+                     viewer window, formats.rs: file kinds, text decoding, natural sort
 ```
 
 ### Adding a module
 
 Implement `modules::Module` (id, name, description, glyph, optional default hotkey,
 `enable`/`disable`/`activate`) and add it to `modules::all()`. The host handles config,
-hotkey registration, the tray entry and the Settings card.
+hotkey registration, the tray entry and the Settings card. A hotkey that should only work
+in some places returns `true` from `owns_hotkey`: the host then passes the combination to
+`set_own_hotkey` (or `None` to release it) and the module registers it itself, as Peek
+does while File Explorer is in front.
 
 ## Configuration
 
@@ -546,6 +590,13 @@ step = 0.5
 [image_resizer]
 presets = Small 854x480; Medium 1366x768; Large 1920x1080; Phone 320x568; Half 50%
 
+[peek]
+; only registered while File Explorer or the desktop is in front
+hotkey = Ctrl+Space
+; window size, pixels at 100% scaling (remembered when you resize it)
+width = 960
+height = 640
+
 [power_menu]
 enabled = true
 hotkey = Win+Ctrl+Alt+P
@@ -583,7 +634,7 @@ OneDrive with `CARGO_TARGET_DIR`.
       fractions in `config.ini`.
 - [x] **Keyboard Manager**: remap a key or a shortcut to another (`CapsLock` → `Esc`), on a
       dedicated hook thread so a busy UI never delays typing.
-- [ ] **Peek**: `Ctrl+Space` on a file in Explorer previews it (images, text, PDF through the
+- [x] **Peek**: `Ctrl+Space` on a file in Explorer previews it (images, text, PDF through the
       shell preview handlers) without opening an app.
 - [x] **Screen Ruler**: measure the distance between edges on screen, in pixels.
 - [x] **Crop And Lock**: keep a live, cropped thumbnail of part of a window (DWM thumbnails,
