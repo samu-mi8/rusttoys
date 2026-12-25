@@ -23,7 +23,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Window Layouts** | `Win+Shift+Backquote` | Drag a window with `Shift` held to snap it into a zone of its monitor's layout; the hotkey picks the layout |
 | **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX, RGB, HSL, HSV, CSS); remembers the last 10 |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
-| **Screen Ruler** | `Win+Alt+M` | Measures on screen in pixels: hover to find the edges around the cursor, drag for a box |
+| **Screen Ruler** | `Win+Alt+M` | Measures on screen in pixels or DIPs: hover to find the edges around the cursor, drag for a box, `S` for the spacing around an object, `P` pins a guide |
 | **Crop And Lock** | `Win+Alt+T` | Crops part of the active window into a small live copy that stays on top |
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
 | **Clipboard History** | `Win+Alt+V` | Remembers the last texts you copied (in memory only) and pastes any of them again |
@@ -166,7 +166,22 @@ left to right and top to bottom, as `width × height`: point inside a button and
 button's size. Dragging measures a rectangle instead. A click, `Enter` or the end of a drag
 copies the measurement (`120 × 32`); arrow keys move the cursor by one pixel; `Esc` or a
 right click cancels. How different a colour must be to count as an edge is
-`screen_ruler.tolerance` (0-255, default 30). Sizes are in physical pixels.
+`screen_ruler.tolerance` (0-255, default 30). A hint at the top of the monitor lists the keys:
+
+- `S` (or holding `Ctrl`) switches to **spacing**: from the object under the cursor, four
+  guides run to the next edge on the left, right, above and below (along the cursor's row
+  and column), each with its length; the main label shows the object's size. A click copies
+  `left 12, right 40, top 8, bottom 8`. A side where the object touches the screen edge has
+  no guide.
+- `U` switches between physical pixels and **DIPs** (pixels at 100% scaling, as apps and CSS
+  count them), using the scale of the monitor under the cursor: `120 × 32 px` becomes
+  `96 × 25.6 dip @125%`. The choice is remembered (`screen_ruler.units = px | dip`).
+- `P` **pins** the current measurement: a copy of its guides and labels stays on screen,
+  always on top and click-through, after the ruler closes (press `P` again on other things
+  to pin several). `Esc` with the mouse over a guide, or the ruler hotkey (while the ruler
+  is closed), removes the guides; the next hotkey press opens the ruler again. While guides
+  are pinned a low-level keyboard hook watches for that `Esc` (only over a guide is it
+  swallowed); it goes away with the last guide.
 
 ### Crop And Lock details
 
@@ -559,6 +574,8 @@ opacity = 60
 [screen_ruler]
 ; 0-255, how different a colour must be to count as an edge
 tolerance = 30
+; px (physical pixels) or dip (pixels at 100% scaling); U switches while measuring
+units = px
 
 [quick_accent]
 delay_ms = 250
@@ -650,7 +667,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
 - [ ] Keyboard Manager: rules that apply only in some apps, remapping a key to a text, an
       editor for the rules in the Settings window.
-- [ ] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
+- [x] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
 - [ ] Text Snippets: per-app snippets, an editor in the Settings window.
 - [ ] Quick Accent: a configurable activation key.
