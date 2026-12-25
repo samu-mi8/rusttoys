@@ -1,14 +1,17 @@
 //! Editors the Settings window opens for values too rich for an option row: the
-//! Keyboard Manager rules.
+//! Keyboard Manager rules and the Text Snippets.
 //!
 //! A module asks for one with an [`OptionKind::Button`] option; clicking the button opens
-//! a small window owned by the Settings window (it closes with it): a list window with
-//! one row per entry.
+//! a small window owned by the Settings window (it closes with it). Both editors are the
+//! same list window with different columns:
 //!
 //! - **Rules**: on/off, From, To, Apps, with Record buttons that capture a key or shortcut
 //!   by pressing it, up/down to reorder and a delete button. Each row is checked with the
 //!   module's own parser as it is typed. Saved as the `remap` value, a rule switched off
 //!   with a `#` in front (see `keyboard_manager::RuleRow`).
+//! - **Snippets**: abbreviation, app and text; the text of the selected snippet is edited
+//!   with real line breaks in a box under the list. Saved as the keys of
+//!   `[text_snippets]` (`mail`, `code.exe.log`), escaped, replacing the old ones.
 //!
 //! Nothing is written until Save; Cancel (or closing and answering No) drops the changes.
 //! The pure logic (round trips, checks) lives in the modules and is unit-tested there.
@@ -43,6 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::modules::keyboard_manager::{self, RuleRow};
+use crate::modules::text_snippets::{self, Note, SnippetRow};
 use crate::ui::{apply_window_theme, draw_text, fill, font, round_rect, text_width, theme};
 use crate::util::{app_icon, clipboard_text, scale, set_clipboard_text};
 use crate::Host;
@@ -68,8 +72,11 @@ const FIELD_H: i32 = 28;
 const BTN: i32 = 28;
 const GAP: i32 = 8;
 const CHECK: i32 = 20;
+/// The text box of the Snippets editor, under the list.
+const PANEL_H: i32 = 190;
 const FOOTER: i32 = 64;
 const BUTTON_W: i32 = 100;
+const LINE_H: i32 = 18;
 /// Longest text a field accepts, in characters.
 const MAX_FIELD: usize = 8000;
 
@@ -84,6 +91,7 @@ const GLYPH_ADD: char = '\u{E710}';
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
     Rules,
+    Snippets,
 }
 
 impl Kind {
@@ -91,6 +99,7 @@ impl Kind {
     fn of(module: &str, key: &str) -> Option<Self> {
         match (module, key) {
             ("keyboard_manager", "remap") => Some(Kind::Rules),
+            ("text_snippets", "snippets") => Some(Kind::Snippets),
             _ => None,
         }
     }
@@ -98,12 +107,14 @@ impl Kind {
     fn title(self) -> &'static str {
         match self {
             Kind::Rules => "Keyboard Manager rules",
+            Kind::Snippets => "Text Snippets",
         }
     }
 
     fn columns(self) -> [&'static str; 3] {
         match self {
             Kind::Rules => ["From", "To", "Apps (empty: all)"],
+            Kind::Snippets => ["Abbreviation", "App (empty: all)", "Text"],
         }
     }
 
@@ -111,6 +122,7 @@ impl Kind {
     fn placeholders(self) -> [&'static str; 3] {
         match self {
             Kind::Rules => ["key or shortcut", "key, shortcut, None or \"text\"", "all apps"],
+            Kind::Snippets => ["mail", "all apps", ""],
         }
     }
 
@@ -118,23 +130,20 @@ impl Kind {
     fn noun(self) -> (&'static str, &'static str) {
         match self {
             Kind::Rules => ("rule", "rules"),
+            Kind::Snippets => ("snippet", "snippets"),
         }
     }
 }
 
-/// Something to say about one row of the editor.
-struct Note {
-    text: String,
-    /// An error keeps the list from being saved; otherwise it is a warning.
-    error: bool,
-}
-
-/// What the Settings row of an editor's button says under its label: how many rules
-/// there are. `None` if `key` names no editor.
+/// What the Settings row of an editor's button says under its label: how many rules or
+/// snippets there are. `None` if `key` names no editor.
 pub fn summary(host: &Host, slot: usize, key: &str) -> Option<String> {
     let id = host.slots.get(slot)?.module.id();
     Some(match Kind::of(id, key)? {
         Kind::Rules => keyboard_manager::summary(&host.option_value(slot, "remap")),
+        Kind::Snippets => {
+            text_snippets::summary(&host.option_value(slot, "prefix"), &host.section_entries(slot))
+        }
     })
 }
 
@@ -349,15 +358,17 @@ enum Hit {
     Down(usize),
     Delete(usize),
     Row(usize),
+    /// The text box of the selected snippet.
+    Panel,
     Add,
     Save,
     Cancel,
 }
 
 struct Row {
-    /// Off rules are kept, with `#`.
+    /// Rules only: off rules are kept, with `#`.
     enabled: bool,
-    /// From, To, Apps.
+    /// From, To, Apps / Abbreviation, App, Text.
     cells: [Field; 3],
     note: Option<Note>,
 }
@@ -430,6 +441,8 @@ pub struct Editor {
     focus: Option<(usize, usize)>,
     /// How far the list is scrolled, in physical pixels.
     scroll: i32,
+    /// First line shown in the snippet text box.
+    panel_scroll: usize,
     hover: Hit,
     /// The From or To field waiting for a key press.
     recording: Option<(usize, usize)>,
@@ -485,6 +498,7 @@ impl Editor {
                 selected: None,
                 focus: None,
                 scroll: 0,
+                panel_scroll: 0,
                 hover: Hit::None,
                 recording: None,
                 rec_mod: None,
@@ -593,6 +607,13 @@ impl Editor {
         (r.right - r.left, r.bottom - r.top)
     }
 
+    fn prefix(&self) -> String {
+        match self.kind {
+            Kind::Snippets => self.host().option_value(self.slot, "prefix"),
+            Kind::Rules => String::new(),
+        }
+    }
+
     // State ---------------------------------------------------------------
 
     fn load(&mut self) {
@@ -600,6 +621,10 @@ impl Editor {
             Kind::Rules => keyboard_manager::rows_from_remap(&self.host().option_value(self.slot, "remap"))
                 .into_iter()
                 .map(|r| Row::new(r.enabled, [&r.from, &r.to, &r.apps]))
+                .collect(),
+            Kind::Snippets => text_snippets::rows_from_entries(&self.host().section_entries(self.slot))
+                .into_iter()
+                .map(|r| Row::new(true, [&r.abbr, &r.app, &r.text]))
                 .collect(),
         };
         self.selected = (!self.rows.is_empty()).then_some(0);
@@ -618,7 +643,18 @@ impl Editor {
             .collect()
     }
 
-    /// Checks every row again (after an edit).
+    fn snippet_rows(&self) -> Vec<SnippetRow> {
+        self.rows
+            .iter()
+            .map(|r| SnippetRow {
+                abbr: r.cells[0].string(),
+                app: r.cells[1].string(),
+                text: r.cells[2].string(),
+            })
+            .collect()
+    }
+
+    /// Checks every row again (after an edit, or when the prefix may have changed).
     fn validate(&mut self) {
         let notes: Vec<Option<Note>> = match self.kind {
             Kind::Rules => {
@@ -643,6 +679,7 @@ impl Editor {
                     })
                     .collect()
             }
+            Kind::Snippets => text_snippets::check_rows(&self.prefix(), &self.snippet_rows()),
         };
         self.errors = notes.iter().flatten().filter(|n| n.error).count();
         for (row, note) in self.rows.iter_mut().zip(notes) {
@@ -685,6 +722,11 @@ impl Editor {
                 let value = keyboard_manager::remap_from_rows(&self.rule_rows());
                 self.host_mut().set_option_value(slot, "remap", &value);
             }
+            Kind::Snippets => {
+                let entries = text_snippets::entries_from_rows(&self.snippet_rows());
+                self.host_mut()
+                    .replace_section_entries(slot, &text_snippets::RESERVED, &entries);
+            }
         }
         self.dirty = false;
         true
@@ -717,7 +759,14 @@ impl Editor {
     }
 
     fn select(&mut self, r: usize) {
-        self.selected = Some(r);
+        if self.selected != Some(r) {
+            self.selected = Some(r);
+            self.panel_scroll = 0;
+        }
+    }
+
+    fn is_multiline(&self, col: usize) -> bool {
+        self.kind == Kind::Snippets && col == 2
     }
 
     fn field_mut(&mut self, (r, c): (usize, usize)) -> Option<&mut Field> {
@@ -732,6 +781,7 @@ impl Editor {
             f.all = select_all && !f.text.is_empty();
         }
         self.ensure_visible(at.0);
+        self.ensure_panel_caret();
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
         }
@@ -765,6 +815,7 @@ impl Editor {
             0 => None,
             n => Some(r.min(n - 1)),
         };
+        self.panel_scroll = 0;
         self.changed();
         self.clamp_scroll();
     }
@@ -876,7 +927,12 @@ impl Editor {
 
     /// Top and bottom of the scrolling list, in physical pixels.
     fn list_area(&self) -> (i32, i32) {
-        let bottom = self.client().bottom - self.s(FOOTER);
+        let panel = if self.kind == Kind::Snippets {
+            self.s(PANEL_H)
+        } else {
+            0
+        };
+        let bottom = self.client().bottom - self.s(FOOTER) - panel;
         (self.s(LIST_TOP), bottom.max(self.s(LIST_TOP)))
     }
 
@@ -958,7 +1014,55 @@ impl Editor {
                     delete,
                 }
             }
+            Kind::Snippets => {
+                let end = delete.left - gap;
+                let abbr = rect(x, self.s(150));
+                let app = rect(abbr.right + gap, self.s(150));
+                let text = rect(app.right + gap, (end - app.right - gap).max(self.s(60)));
+                RowRects {
+                    row,
+                    check: None,
+                    note: RECT {
+                        left: abbr.left,
+                        top: abbr.bottom + self.s(1),
+                        right: end,
+                        bottom: row.bottom,
+                    },
+                    cells: [abbr, app, text],
+                    record: [None, None],
+                    up: None,
+                    down: None,
+                    delete,
+                }
+            }
         }
+    }
+
+    /// The snippet text box: (its label, the box, the help line under it).
+    fn panel_rects(&self) -> (RECT, RECT, RECT) {
+        let rc = self.client();
+        let (_, list_bottom) = self.list_area();
+        let (left, right) = (self.s(MARGIN), rc.right - self.s(MARGIN));
+        let bottom = rc.bottom - self.s(FOOTER);
+        let label = RECT {
+            left,
+            top: list_bottom + self.s(8),
+            right,
+            bottom: list_bottom + self.s(30),
+        };
+        let help = RECT {
+            left,
+            top: bottom - self.s(22),
+            right,
+            bottom,
+        };
+        let text_box = RECT {
+            left,
+            top: label.bottom + self.s(2),
+            right,
+            bottom: (help.top - self.s(4)).max(label.bottom + self.s(30)),
+        };
+        (label, text_box, help)
     }
 
     /// Add, Cancel, Save and the message between them.
@@ -983,6 +1087,25 @@ impl Editor {
         (add, cancel, save, message)
     }
 
+    fn panel_lines(&self) -> usize {
+        let (_, b, _) = self.panel_rects();
+        ((b.bottom - b.top - self.s(12)) / self.s(LINE_H)).max(1) as usize
+    }
+
+    /// Scrolls the snippet text box so that its caret is in view.
+    fn ensure_panel_caret(&mut self) {
+        let Some((r, 2)) = self.focus.filter(|_| self.kind == Kind::Snippets) else {
+            return;
+        };
+        let (line, _) = self.rows[r].cells[2].line_col();
+        let shown = self.panel_lines();
+        if line < self.panel_scroll {
+            self.panel_scroll = line;
+        } else if line >= self.panel_scroll + shown {
+            self.panel_scroll = line + 1 - shown;
+        }
+    }
+
     fn hit(&self, pt: POINT) -> Hit {
         let inside = |r: &RECT| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
         let (add, cancel, save, _) = self.footer_rects();
@@ -994,6 +1117,9 @@ impl Editor {
         }
         if inside(&save) {
             return Hit::Save;
+        }
+        if self.kind == Kind::Snippets && inside(&self.panel_rects().1) {
+            return Hit::Panel;
         }
         let (top, bottom) = self.list_area();
         if pt.y < top || pt.y >= bottom {
@@ -1048,16 +1174,37 @@ impl Editor {
         unsafe {
             let dc = GetDC(Some(self.hwnd));
             let width = |chars: &[char]| text_width(dc, self.fonts.body, &vis(chars));
-            let inner = self.inner(self.row_rects(at.0).cells[at.1]);
-            let shift = if focused {
-                self.offset(width(&field.text[..field.caret]), inner.right - inner.left)
+            let result = if self.is_multiline(at.1) {
+                let (_, b, _) = self.panel_rects();
+                let inner = self.inner(b);
+                let lines = field.lines();
+                let (line, col) = field.line_col();
+                let shift = if focused {
+                    self.offset(width(&lines[line][..col]), inner.right - inner.left)
+                } else {
+                    0
+                };
+                let target_line = (((pt.y - b.top - self.s(6)).max(0) / self.s(LINE_H)) as usize
+                    + self.panel_scroll)
+                    .min(lines.len() - 1);
+                let l = lines[target_line];
+                let x = pt.x - inner.left + shift;
+                let col = (0..=l.len())
+                    .min_by_key(|&n| (width(&l[..n]) - x).abs())
+                    .unwrap_or(0);
+                field.index_of(target_line, col)
             } else {
-                0
+                let inner = self.inner(self.row_rects(at.0).cells[at.1]);
+                let shift = if focused {
+                    self.offset(width(&field.text[..field.caret]), inner.right - inner.left)
+                } else {
+                    0
+                };
+                let x = pt.x - inner.left + shift;
+                (0..=field.text.len())
+                    .min_by_key(|&n| (width(&field.text[..n]) - x).abs())
+                    .unwrap_or(0)
             };
-            let x = pt.x - inner.left + shift;
-            let result = (0..=field.text.len())
-                .min_by_key(|&n| (width(&field.text[..n]) - x).abs())
-                .unwrap_or(0);
             ReleaseDC(Some(self.hwnd), dc);
             result
         }
@@ -1085,13 +1232,32 @@ impl Editor {
             }
             Hit::Cell(r, c) => {
                 let at = (r, c);
-                let caret = self.caret_at(at, pt);
-                if self.focus != Some(at) {
+                let caret = if self.is_multiline(c) {
+                    None // the preview: the caret goes to the end of the text below
+                } else {
+                    Some(self.caret_at(at, pt))
+                };
+                let again = self.focus == Some(at);
+                if !again {
                     self.set_focus(at, false);
                 }
                 if let Some(f) = self.field_mut(at) {
                     f.all = false;
-                    f.caret = caret;
+                    if let Some(caret) = caret {
+                        f.caret = caret;
+                    }
+                }
+                self.ensure_panel_caret();
+            }
+            Hit::Panel => {
+                if let Some(r) = self.selected.filter(|&r| r < self.rows.len()) {
+                    let caret = self.caret_at((r, 2), pt);
+                    self.set_focus((r, 2), false);
+                    if let Some(f) = self.field_mut((r, 2)) {
+                        f.caret = caret;
+                        f.all = false;
+                    }
+                    self.ensure_panel_caret();
                 }
             }
             Hit::Record(r, c) => self.start_recording(r, c),
@@ -1130,27 +1296,34 @@ impl Editor {
             return;
         }
         let Some(at) = self.focus else { return };
+        let multiline = self.is_multiline(at.1);
         if vk == VK_ESCAPE.0 {
             self.focus = None;
             return;
         }
-        if vk == VK_TAB.0 || vk == VK_RETURN.0 {
+        if !multiline && (vk == VK_TAB.0 || vk == VK_RETURN.0) || multiline && vk == VK_TAB.0 && shift {
             self.move_focus(if shift { -1 } else { 1 });
             return;
         }
         let hwnd = self.hwnd;
         let Some(field) = self.field_mut(at) else { return };
         let before = field.text.clone();
-        field.key(vk, ctrl, false, hwnd);
+        if multiline && (vk == VK_RETURN.0 || vk == VK_TAB.0) {
+            field.insert(if vk == VK_RETURN.0 { "\n" } else { "\t" }, true);
+        } else {
+            field.key(vk, ctrl, multiline, hwnd);
+        }
         if field.text != before {
             self.changed();
         }
+        self.ensure_panel_caret();
     }
 
     fn char(&mut self, unit: u16) {
         let Some(at) = self.focus else { return };
         if self.field_mut(at).is_some_and(|f| f.char(unit)) {
             self.changed();
+            self.ensure_panel_caret();
         }
     }
 
@@ -1159,8 +1332,18 @@ impl Editor {
         unsafe {
             let _ = ScreenToClient(self.hwnd, &mut pt);
         }
-        self.scroll -= notches * self.s(ROW_H);
-        self.clamp_scroll();
+        if self.hit(pt) == Hit::Panel {
+            let lines = self
+                .selected
+                .and_then(|r| self.rows.get(r))
+                .map_or(1, |r| r.cells[2].lines().len());
+            let max = lines.saturating_sub(self.panel_lines());
+            let next = self.panel_scroll as i32 - notches * 3;
+            self.panel_scroll = (next.max(0) as usize).min(max);
+        } else {
+            self.scroll -= notches * self.s(ROW_H);
+            self.clamp_scroll();
+        }
         self.hover = self.hit(pt);
         self.refresh();
     }
@@ -1203,10 +1386,15 @@ impl Editor {
             line(12, 30),
             DT_LEFT | DT_VCENTER,
         );
+        let prefix = self.prefix();
         let help = match self.kind {
             Kind::Rules => [
                 "From: a key or shortcut (Record, or type it: CapsLock, Ctrl+Q). To: a key, a shortcut, None, or \"text\" (\\n is a new line).".to_string(),
                 "Apps: \"code.exe, devenv\" limits a rule to them, \"!game.exe\" applies it everywhere else. Unchecked rules are kept, but off.".to_string(),
+            ],
+            Kind::Snippets => [
+                format!("Type the prefix ({}) and an abbreviation anywhere and it becomes the text. App: only in that program (code.exe).", if prefix.is_empty() { "none" } else { &prefix }),
+                format!("A short abbreviation fires as soon as it is typed, so {prefix}m would hide {prefix}mail: such rows get a warning. The prefix is in Settings."),
             ],
         };
         for (i, text) in help.iter().enumerate() {
@@ -1269,6 +1457,7 @@ impl Editor {
                 let (_, many) = self.kind.noun();
                 let add = match self.kind {
                     Kind::Rules => "Add rule",
+                    Kind::Snippets => "Add snippet",
                 };
                 draw_text(
                     dc,
@@ -1305,6 +1494,9 @@ impl Editor {
             );
         }
 
+        if self.kind == Kind::Snippets {
+            self.paint_panel(dc, &prefix);
+        }
         self.paint_footer(dc, rc);
     }
 
@@ -1353,6 +1545,30 @@ impl Editor {
                     self.fonts.body,
                     t.accent,
                     "Press a key or shortcut…",
+                    self.inner(cell),
+                    DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+                );
+            } else if self.is_multiline(c) {
+                // A one-line preview of the text edited in the box below.
+                let focused = self.focus == Some(at);
+                let border = if focused {
+                    t.accent
+                } else if hovered {
+                    t.subtle
+                } else {
+                    t.card_border
+                };
+                round_rect(dc, cell, self.s(4), t.chip, Some(border));
+                let lines = row.cells[c].lines();
+                let mut preview = vis(lines[0]);
+                if lines.len() > 1 {
+                    preview.push_str("  ↵ …");
+                }
+                draw_text(
+                    dc,
+                    self.fonts.body,
+                    t.text,
+                    &preview,
                     self.inner(cell),
                     DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
                 );
@@ -1517,6 +1733,103 @@ impl Editor {
         }
     }
 
+    /// The text box of the selected snippet, with real line breaks.
+    fn paint_panel(&self, dc: HDC, prefix: &str) {
+        let t = theme();
+        let (label, text_box, help) = self.panel_rects();
+        let row = self.selected.and_then(|r| self.rows.get(r).map(|row| (r, row)));
+        let title = match row {
+            None => "Select a snippet to edit its text".to_string(),
+            Some((_, row)) => {
+                let abbr = row.cells[0].string();
+                let app = keys_app(&row.cells[1].string());
+                match (abbr.trim(), app.as_str()) {
+                    ("", _) => "Text of the new snippet".to_string(),
+                    (abbr, "") => format!("Text of {prefix}{}", abbr.to_ascii_lowercase()),
+                    (abbr, app) => format!("Text of {prefix}{} in {app}", abbr.to_ascii_lowercase()),
+                }
+            }
+        };
+        draw_text(
+            dc,
+            self.fonts.body,
+            t.text,
+            &title,
+            label,
+            DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+        );
+        draw_text(
+            dc,
+            self.fonts.small,
+            t.subtle,
+            "{date} {time} {clipboard} are filled in when it is typed; {cursor} is where the caret ends up. Enter: new line, Tab: tab.",
+            help,
+            DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS,
+        );
+        let focused = row.is_some_and(|(r, _)| self.focus == Some((r, 2)));
+        let border = match (focused, self.hover == Hit::Panel && row.is_some()) {
+            (true, _) => t.accent,
+            (false, true) => t.subtle,
+            (false, false) => t.card_border,
+        };
+        round_rect(dc, text_box, self.s(4), t.card, Some(border));
+        let Some((_, row)) = row else { return };
+        let field = &row.cells[2];
+        let inner = self.inner(text_box);
+        let lines = field.lines();
+        let (caret_line, caret_col) = field.line_col();
+        let caret_x = text_width(dc, self.fonts.body, &vis(&lines[caret_line][..caret_col]));
+        let shift = if focused {
+            self.offset(caret_x, inner.right - inner.left)
+        } else {
+            0
+        };
+        let x0 = inner.left - shift;
+        let line_h = self.s(LINE_H);
+        let shown = self.panel_lines();
+        unsafe {
+            let saved = SaveDC(dc);
+            IntersectClipRect(
+                dc,
+                inner.left - 1,
+                text_box.top + 1,
+                inner.right + 1,
+                text_box.bottom - 1,
+            );
+            for (i, l) in lines.iter().enumerate().skip(self.panel_scroll).take(shown) {
+                let y = text_box.top + self.s(6) + (i - self.panel_scroll) as i32 * line_h;
+                let text = vis(l);
+                let line_rect = RECT {
+                    left: x0,
+                    top: y,
+                    right: x0 + text_width(dc, self.fonts.body, &text) + self.s(4),
+                    bottom: y + line_h,
+                };
+                let color = if focused && field.all && !field.text.is_empty() {
+                    fill(dc, line_rect, t.accent);
+                    t.accent_text
+                } else {
+                    t.text
+                };
+                draw_text(dc, self.fonts.body, color, &text, line_rect, DT_LEFT | DT_VCENTER);
+                if focused && i == caret_line && (!field.all || field.text.is_empty()) {
+                    let x = x0 + caret_x;
+                    fill(
+                        dc,
+                        RECT {
+                            left: x,
+                            top: y + self.s(1),
+                            right: x + self.s(1).max(1),
+                            bottom: y + line_h - self.s(1),
+                        },
+                        t.text,
+                    );
+                }
+            }
+            let _ = RestoreDC(dc, saved);
+        }
+    }
+
     fn paint_footer(&self, dc: HDC, rc: RECT) {
         let t = theme();
         let (add, cancel, save, message) = self.footer_rects();
@@ -1542,6 +1855,7 @@ impl Editor {
         chip(add, Hit::Add);
         let add_label = match self.kind {
             Kind::Rules => "Add rule",
+            Kind::Snippets => "Add snippet",
         };
         draw_text(
             dc,
@@ -1635,6 +1949,7 @@ impl Editor {
             WM_ERASEBKGND => return Some(LRESULT(1)),
             WM_SIZE => {
                 self.clamp_scroll();
+                self.ensure_panel_caret();
                 self.refresh();
             }
             WM_GETMINMAXINFO => {
@@ -1652,8 +1967,9 @@ impl Editor {
             WM_SETCURSOR if (lp.0 & 0xFFFF) as u32 == 1 => unsafe {
                 // HTCLIENT: an I-beam over text, a hand over anything clickable.
                 let cursor = match self.hover {
-                    Hit::Cell(..) => IDC_IBEAM,
-                    Hit::None | Hit::Row(_) => IDC_ARROW,
+                    Hit::Cell(_, c) if !self.is_multiline(c) => IDC_IBEAM,
+                    Hit::Panel if self.selected.is_some() => IDC_IBEAM,
+                    Hit::None | Hit::Row(_) | Hit::Panel => IDC_ARROW,
                     Hit::Up(0) => IDC_ARROW,
                     Hit::Down(r) if r + 1 >= self.rows.len() => IDC_ARROW,
                     _ => IDC_HAND,
@@ -1696,6 +2012,9 @@ impl Editor {
             WM_ACTIVATE => {
                 if wp.0 & 0xFFFF == 0 {
                     self.end_recording();
+                } else {
+                    // The prefix may have changed in the Settings window meanwhile.
+                    self.validate();
                 }
                 self.refresh();
                 return None;
@@ -1721,6 +2040,11 @@ impl Editor {
         }
         Some(LRESULT(0))
     }
+}
+
+/// The app of a snippet as it is stored (`Code` -> `code.exe`).
+fn keys_app(app: &str) -> String {
+    crate::keys::normalize_app(app)
 }
 
 impl Drop for Editor {
@@ -1807,7 +2131,8 @@ mod tests {
     #[test]
     fn editors_are_found_by_module_and_key() {
         assert_eq!(Kind::of("keyboard_manager", "remap"), Some(Kind::Rules));
-        assert_eq!(Kind::of("keyboard_manager", "enabled"), None);
+        assert_eq!(Kind::of("text_snippets", "snippets"), Some(Kind::Snippets));
+        assert_eq!(Kind::of("text_snippets", "prefix"), None);
         // Every editor button a module declares has an editor here.
         for m in crate::modules::all() {
             for spec in m.options() {

@@ -60,18 +60,16 @@ field. In a field, `Enter` (or `Tab`, or clicking elsewhere) saves, `Esc` cancel
 are kept within their range and an invalid value is explained under the label. Every
 change is written to `config.ini` at once and applied to the module straight away (it is
 restarted with the new value if it is on; Color Picker and Clipboard History apply it in
-place and keep their history). Options with no editor of their own, such as
-the Text Snippets abbreviations, stay in `config.ini`: **Open config.ini** in the footer
-opens it.
+place and keep their history). **Open config.ini** in the footer opens the file.
 
-The Keyboard Manager rules have an editor window of their own, opened by **Edit rules…**
-in the module's options (its row says how many rules there are). The editor shows one row
-per rule, checks each row as you type with the same parser the module uses (the reason
-appears under the row in red; warnings, such as a rule that never applies, in the accent
-colour), and writes nothing until **Save** (`Ctrl+S`); **Cancel** drops the changes, and
-closing the window (or the Settings window) with unsaved changes asks first. `Tab` moves
-between fields. Saving is refused while a row has an error, and applies the rules to the
-module at once.
+Two lists have an editor window of their own, opened by a button in the module's options
+(its row says how many entries there are): **Edit rules…** for the Keyboard Manager and
+**Edit snippets…** for Text Snippets. The editor shows one row per rule or snippet, checks
+each row as you type with the same parser the module uses (the reason appears under the
+row in red; warnings, such as a rule that never applies, in the accent colour), and writes
+nothing until **Save** (`Ctrl+S`); **Cancel** drops the changes, and closing the window (or
+the Settings window) with unsaved changes asks first. `Tab` moves between fields. Saving
+is refused while a row has an error, and applies the list to the module at once.
 
 Every RustToys window (Settings, Launcher, popups, overlays) follows the Windows light or
 dark app mode and uses the system accent colour, and switches as soon as either changes in
@@ -339,8 +337,9 @@ active, `Esc` clears the filter and then closes.
 
 ### Text Snippets details
 
-Each key of the `[text_snippets]` section is an abbreviation (after the prefix) and its
-value the text it becomes:
+Edit the snippets with **Edit snippets…** in the module's options in the Settings window
+(the prefix has its own row there), or in `config.ini`. Each key of the `[text_snippets]`
+section is an abbreviation (after the prefix) and its value the text it becomes:
 
 ```ini
 [text_snippets]
@@ -380,6 +379,21 @@ file). A key names an app when it contains `.exe.`, so ordinary abbreviations wi
 (`e.g`) stay general. With per-app snippets the hook thread keeps the name of the
 foreground app in memory, refreshed by a WinEvent hook when another window comes to the
 front (the same helper the Keyboard Manager uses): typing never queries processes.
+
+**The snippets editor** lists one snippet per row: **Abbreviation** (without the prefix),
+**App** (an executable such as `code.exe`; empty for every app) and a one-line preview of
+the **Text**. The text of the selected snippet is edited in the box under the list with
+real line breaks (`Enter`) and tabs (`Tab`); it is written back escaped (`\n`, `\t`,
+`\\`), under a line listing the placeholders. Save rewrites the snippet keys of
+`[text_snippets]` (a deleted snippet is removed, per-app ones are written as
+`code.exe.log`), leaving `enabled`, `prefix` and every other section alone; like every
+save from the Settings window, the file is rewritten in RustToys' own layout, so comments
+in it do not survive. Rows are checked as you type: an empty or repeated abbreviation, one
+with spaces, `=` or the prefix typed in, an app that is not an `.exe`, an empty text or an
+abbreviation too long to be recognised are errors; an abbreviation hidden by a shorter
+one that starts it (`;m` and `;mail`, also across a general and a per-app snippet), spaces
+at the ends of the text (the file trims them) and capitals (saved in lowercase) get a
+warning.
 
 To recognise abbreviations the module keeps the last 40 characters typed, **in memory
 only**, and forgets them on `Enter`, `Tab`, arrow keys, shortcuts and when another window
@@ -814,7 +828,7 @@ only in the process totals.
 src/
   main.rs            host: tray, hotkeys, module registry, --run
   settings.rs        Settings window, with the module options editor
-  settings_editors.rs editor windows for lists (Keyboard Manager rules)
+  settings_editors.rs editor windows for Keyboard Manager rules and Text Snippets
   options.rs         option specs: validation, clamping, stepping, formatting
   about.rs           About window: version, process figures, per-module measurements
   crash.rs           crash log: panic hook and unhandled-exception filter
@@ -1065,7 +1079,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
 - [x] Text Snippets: per-app snippets.
-- [ ] Text Snippets: an editor in the Settings window.
+- [x] Text Snippets: an editor in the Settings window.
 - [ ] Quick Accent: a configurable activation key.
 - [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
 - [x] Window Layouts: restoring a window's size when it is dragged out of a zone, moving to

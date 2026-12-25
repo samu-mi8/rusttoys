@@ -41,7 +41,7 @@ use crate::util::clipboard_text;
 /// How many typed characters are remembered (longer abbreviations cannot match).
 const MEMORY: usize = 40;
 /// Config keys of the section that are settings, not snippets.
-const RESERVED: [&str; 2] = ["enabled", "prefix"];
+pub const RESERVED: [&str; 2] = ["enabled", "prefix"];
 
 /// One abbreviation and what it becomes, everywhere or only in one app.
 #[derive(Debug, PartialEq)]
@@ -153,6 +153,194 @@ fn unescape(s: &str) -> String {
         }
     }
     out
+}
+
+/// The inverse of [`unescape`], for writing a text to the config file (where a value is
+/// one line): `\` doubled, line breaks and tabs as `\n` and `\t`, `\r` dropped.
+pub fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Editor model: the snippet list of the Settings window's editor
+
+/// One snippet as the editor shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SnippetRow {
+    /// Without the prefix: `mail`.
+    pub abbr: String,
+    /// Executable it is limited to (`code.exe`); empty for every app.
+    pub app: String,
+    /// The text itself, with real line breaks and tabs.
+    pub text: String,
+}
+
+impl SnippetRow {
+    /// A row the user added and left empty: dropped on save.
+    pub fn is_blank(&self) -> bool {
+        self.abbr.trim().is_empty() && self.app.trim().is_empty() && self.text.is_empty()
+    }
+
+    /// The abbreviation as stored: INI keys are lowercase.
+    fn key_abbr(&self) -> String {
+        self.abbr.trim().to_ascii_lowercase()
+    }
+
+    /// The app as compared and stored (`Code` -> `code.exe`), empty for every app.
+    fn key_app(&self) -> String {
+        keys::normalize_app(&self.app)
+    }
+
+    /// The config key inside `[text_snippets]`: `mail` or `code.exe.log`.
+    fn key(&self) -> String {
+        match self.key_app() {
+            app if app.is_empty() => self.key_abbr(),
+            app => format!("{app}.{}", self.key_abbr()),
+        }
+    }
+}
+
+/// The snippets of the `[text_snippets]` entries (keys without the section), general ones
+/// first, then by app, each group by abbreviation. Empty texts are kept so they can be
+/// fixed.
+pub fn rows_from_entries(entries: &[(String, String)]) -> Vec<SnippetRow> {
+    let mut rows: Vec<SnippetRow> = entries
+        .iter()
+        .filter(|(k, _)| !RESERVED.contains(&k.as_str()))
+        .map(|(k, v)| {
+            let (app, abbr) = split_app(k);
+            SnippetRow {
+                abbr: abbr.to_string(),
+                app: app.unwrap_or_default(),
+                text: unescape(v),
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| (!a.app.is_empty(), &a.app, &a.abbr).cmp(&(!b.app.is_empty(), &b.app, &b.abbr)));
+    rows
+}
+
+/// The `[text_snippets]` entries for the rows (blank rows left out), as they are written.
+pub fn entries_from_rows(rows: &[SnippetRow]) -> Vec<(String, String)> {
+    rows.iter()
+        .filter(|r| !r.is_blank())
+        .map(|r| (r.key(), escape(&r.text)))
+        .collect()
+}
+
+/// Something to say about one row of the editor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub text: String,
+    /// An error keeps the snippets from being saved; otherwise it is a warning.
+    pub error: bool,
+}
+
+/// Checks every row: what would make it unreadable or lost (errors), and what would make
+/// it not work as expected (warnings), in particular an abbreviation that never expands
+/// because a shorter one that starts it fires first (`;m` hides `;mail`).
+pub fn check_rows(prefix: &str, rows: &[SnippetRow]) -> Vec<Option<Note>> {
+    let error = |text: String| Some(Note { text, error: true });
+    let warning = |text: String| Some(Note { text, error: false });
+    let keys: Vec<(String, String)> = rows.iter().map(|r| (r.key_app(), r.key_abbr())).collect();
+    rows.iter()
+        .enumerate()
+        .map(|(i, row)| {
+            if row.is_blank() {
+                return None;
+            }
+            let (app, abbr) = &keys[i];
+            let typed = row.abbr.trim();
+            if abbr.is_empty() {
+                return error("type an abbreviation".into());
+            }
+            if !prefix.is_empty() && typed.starts_with(prefix) {
+                return error(format!("leave out the prefix: just {}", &typed[prefix.len()..]));
+            }
+            if abbr.contains(|c: char| c.is_whitespace() || c == '=') {
+                return error("no spaces or = in an abbreviation".into());
+            }
+            if abbr.starts_with(['#', ';', '[']) {
+                return error("an abbreviation cannot start with # ; or [".into());
+            }
+            if abbr.contains(".exe.") {
+                return error("an abbreviation cannot contain .exe.".into());
+            }
+            if app.is_empty() && RESERVED.contains(&abbr.as_str()) {
+                return error(format!("\"{abbr}\" is a setting, not an abbreviation"));
+            }
+            if !app.is_empty()
+                && (!app.ends_with(".exe")
+                    || app.contains(['=', '[', ']'])
+                    || app.contains(".exe.")
+                    || app.starts_with(['#', ';', '.']))
+            {
+                return error("the app must be an executable name, like code.exe".into());
+            }
+            let length = prefix.chars().count() + abbr.chars().count();
+            if length > MEMORY {
+                return error(format!(
+                    "too long: prefix and abbreviation make {length} characters, at most {MEMORY}"
+                ));
+            }
+            if row.text.is_empty() {
+                return error("type the text it becomes".into());
+            }
+            if keys[..i].contains(&keys[i]) {
+                return error(match app.is_empty() {
+                    true => format!("{prefix}{abbr} is already above"),
+                    false => format!("{prefix}{abbr} is already above for {app}"),
+                });
+            }
+            let hider = keys.iter().enumerate().find(|&(j, (other_app, other))| {
+                j != i
+                    && !rows[j].is_blank()
+                    && !other.is_empty()
+                    && other.len() < abbr.len()
+                    && abbr.starts_with(other.as_str())
+                    && (other_app.is_empty() || app.is_empty() || other_app == app)
+            });
+            if let Some((_, (other_app, other))) = hider {
+                return warning(match other_app.is_empty() || other_app == app {
+                    true => format!("never expands: {prefix}{other} fires as soon as it is typed"),
+                    false => format!("never expands in {other_app}: {prefix}{other} fires first there"),
+                });
+            }
+            if row.text.starts_with(' ') || row.text.ends_with(' ') {
+                return warning("spaces at the start or end of the text are dropped".into());
+            }
+            if typed != abbr.as_str() {
+                return warning(format!("saved in lowercase: {abbr}"));
+            }
+            None
+        })
+        .collect()
+}
+
+/// "4 snippets, prefix ;" for the Settings row.
+pub fn summary(prefix: &str, entries: &[(String, String)]) -> String {
+    let rows = rows_from_entries(entries);
+    let per_app = rows.iter().filter(|r| !r.app.is_empty()).count();
+    let count = match (rows.len(), per_app) {
+        (0, _) => return "No snippets yet".into(),
+        (1, 0) => "1 snippet".to_string(),
+        (n, 0) => format!("{n} snippets"),
+        (n, p) => format!("{n} snippets ({p} per app)"),
+    };
+    match prefix {
+        "" => format!("{count}, no prefix"),
+        p => format!("{count}, prefix {p}"),
+    }
 }
 
 /// Fills the placeholders of a snippet in one pass, asking `value` for each `{name}`
@@ -297,7 +485,7 @@ impl Module for TextSnippets {
         "Text Snippets"
     }
     fn description(&self) -> &'static str {
-        "Type an abbreviation (;mail) and it becomes a longer text: snippets in config.ini"
+        "Type an abbreviation (;mail) and it becomes a longer text, in any app"
     }
     fn glyph(&self) -> char {
         '\u{E8C8}' // Copy
@@ -316,11 +504,12 @@ impl Module for TextSnippets {
     }
     fn options(&self) -> &'static [crate::modules::OptionSpec] {
         use crate::modules::OptionSpec as O;
-        const OPTIONS: &[O] = &[O::text(
-            "prefix",
-            "Prefix",
-            "Typed before an abbreviation; the snippets are in config.ini",
-        )];
+        // The snippets row has no key of its own (the snippets are the other keys of the
+        // section); its help line shows how many there are (`summary`).
+        const OPTIONS: &[O] = &[
+            O::text("prefix", "Prefix", "Typed before an abbreviation (;mail)"),
+            O::button("snippets", "Snippets", "", "Edit snippets…"),
+        ];
         OPTIONS
     }
     fn enable(&mut self, cfg: &Config) {
@@ -355,9 +544,9 @@ impl Module for TextSnippets {
     }
     fn activate(&mut self) {
         let text = if self.hook.is_some() {
-            "Snippets are on. Add yours to config.ini under [text_snippets]."
+            "Snippets are on. Edit them in Settings > Text Snippets > Edit snippets…"
         } else {
-            "No snippets yet: add them to config.ini under [text_snippets], then reload settings."
+            "No snippets yet: add them in Settings > Text Snippets > Edit snippets…"
         };
         crate::notify("Text Snippets", text);
     }
@@ -569,6 +758,135 @@ mod tests {
         assert_eq!(unescape(r"a\nb\tc\\d\q"), "a\nb\tc\\d\\q");
         assert_eq!(fill_placeholders("no braces"), ("no braces".into(), 0));
         assert!(!fill_placeholders("{date} {time}").0.contains('{'));
+    }
+
+    #[test]
+    fn escaping_round_trips() {
+        for s in ["a\nb\tc\\d", "¯\\_(ツ)_/¯", "\\n literally", "", "x\\"] {
+            assert_eq!(unescape(&escape(s)), s, "{s:?}");
+        }
+        assert_eq!(escape("Bye,\r\nme\t\\"), "Bye,\\nme\\t\\\\");
+        // An unknown escape read from the file keeps its meaning when written back.
+        assert_eq!(unescape(&escape(&unescape(r"a\qb"))), r"a\qb");
+    }
+
+    fn row(abbr: &str, app: &str, text: &str) -> SnippetRow {
+        SnippetRow {
+            abbr: abbr.into(),
+            app: app.into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn editor_rows_round_trip() {
+        let entries: Vec<(String, String)> = [
+            ("prefix", ";"),
+            ("enabled", "true"),
+            ("sig", "Bye,\\nme"),
+            ("code.exe.log", "console.log({cursor})"),
+            ("mail", "me@example.com"),
+            ("shrug", "¯\\\\_(ツ)_/¯"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let rows = rows_from_entries(&entries);
+        assert_eq!(
+            rows,
+            vec![
+                row("mail", "", "me@example.com"),
+                row("shrug", "", "¯\\_(ツ)_/¯"),
+                row("sig", "", "Bye,\nme"),
+                row("log", "code.exe", "console.log({cursor})"),
+            ]
+        );
+        let mut back = entries_from_rows(&rows);
+        back.sort();
+        let mut expected: Vec<(String, String)> = entries[2..].to_vec();
+        expected.sort();
+        assert_eq!(back, expected);
+        assert!(check_rows(";", &rows).iter().all(Option::is_none));
+        // What is written is what the module reads.
+        let x = Expander::new(";", back);
+        assert_eq!(x.snippets.len(), 4);
+    }
+
+    #[test]
+    fn editor_rows_are_normalized_when_written() {
+        let rows = [row(" Mail ", "", "a"), row("log", "Code", "b"), row("", "", "")];
+        assert_eq!(
+            entries_from_rows(&rows),
+            vec![
+                ("mail".to_string(), "a".to_string()),
+                ("code.exe.log".to_string(), "b".to_string())
+            ]
+        );
+        let notes = check_rows(";", &rows);
+        assert_eq!(
+            notes[0].as_ref().map(|n| n.error),
+            Some(false),
+            "lowercase warning"
+        );
+        assert_eq!(notes[1], None);
+        assert_eq!(notes[2], None, "blank rows are dropped, not errors");
+    }
+
+    #[test]
+    fn editor_reports_errors() {
+        let is_error =
+            |rows: &[SnippetRow], i: usize| check_rows(";", rows)[i].as_ref().is_some_and(|n| n.error);
+        assert!(is_error(&[row("", "", "text")], 0));
+        assert!(is_error(&[row(";mail", "", "text")], 0));
+        assert!(is_error(&[row("a b", "", "text")], 0));
+        assert!(is_error(&[row("a=b", "", "text")], 0));
+        assert!(is_error(&[row("#x", "", "text")], 0));
+        assert!(is_error(&[row("x.exe.y", "", "text")], 0));
+        assert!(is_error(&[row("prefix", "", "text")], 0));
+        assert!(!is_error(&[row("prefix", "code.exe", "text")], 0));
+        assert!(is_error(&[row("x", "notes.txt", "text")], 0));
+        assert!(is_error(&[row("x", "", "")], 0));
+        assert!(is_error(&[row(&"a".repeat(MEMORY), "", "t")], 0));
+        let dup = [row("mail", "", "a"), row("MAIL", "", "b")];
+        assert!(!is_error(&dup, 0));
+        assert!(is_error(&dup, 1));
+        let same_abbr_other_app = [row("sig", "", "a"), row("sig", "code.exe", "b")];
+        assert!(check_rows(";", &same_abbr_other_app).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn editor_warns_when_a_short_abbreviation_hides_a_longer_one() {
+        let rows = [
+            row("mail", "", "long"),
+            row("m", "", "short"),
+            row("logx", "code.exe", "x"),
+            row("log", "notepad.exe", "y"),
+            row("sigs", "", "z"),
+            row("sig", "outlook.exe", "w"),
+        ];
+        let notes = check_rows(";", &rows);
+        let text = |i: usize| notes[i].as_ref().map(|n| (n.error, n.text.clone()));
+        assert_eq!(
+            text(0),
+            Some((false, "never expands: ;m fires as soon as it is typed".into()))
+        );
+        assert_eq!(text(1), None);
+        assert_eq!(text(2), None, "different apps never meet");
+        assert_eq!(
+            text(4),
+            Some((
+                false,
+                "never expands in outlook.exe: ;sig fires first there".into()
+            ))
+        );
+        // The real expander agrees.
+        let mut x = Expander::new(";", entries_from_rows(&rows));
+        assert_eq!(type_str(&mut x, ";m"), Some((1, "short".into())));
+        assert_eq!(
+            summary(";", &entries_from_rows(&rows)),
+            "6 snippets (3 per app), prefix ;"
+        );
+        assert_eq!(summary("", &[]), "No snippets yet");
     }
 
     fn fill(text: &str) -> (String, usize) {
