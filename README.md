@@ -38,6 +38,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Power Menu** | `Win+Ctrl+Alt+P` | Lock, sleep, hibernate, sign out, restart, shut down or turn the screen off, from the keyboard |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset or custom size and another format, metadata and GIF animation kept |
+| **New+** | — | Explorer context menu "New from template" on a folder or its background: a picker lists your template files and folders, the copy gets a free name, `{date}`/`{time}`/`{user}` filled in, and starts in rename mode |
 | **Shortcut Guide** | hold `Win` | Hold the Windows key for a moment: an overlay lists the RustToys hotkeys (as configured) and the most useful Windows shortcuts |
 | **Peek** | `Ctrl+Space` (in File Explorer) | Previews the selected file without opening an app: pictures, text and code, PDFs and documents through the shell preview handlers; arrows walk the folder |
 | **Hosts File Editor** | — | Lists the entries of the `hosts` file: switch them on and off, add, edit, delete; asks for admin rights only to save (from the tray) |
@@ -511,6 +512,41 @@ transparency, disposal), then each one is scaled the same way and written as a f
 with a palette of its own. Animated GIFs converted to another format, and multi-page TIFFs,
 keep their first frame only.
 
+### New+ details
+
+While enabled, the module adds "New from template" to the context menu of folders and of
+the empty area of a folder window (per-user, under
+`HKCU\Software\Classes\Directory\shell` and `Directory\Background\shell`, no admin rights;
+on Windows 11 under "Show more options"); disabling it removes both entries. The tray
+entry opens the templates folder.
+
+- **Templates** are the files and folders inside `new_plus.templates` (default
+  `%APPDATA%\RustToys\Templates`; environment variables work). When the folder does not
+  exist yet it is created with a few examples: `Notes.txt`, `README.md`,
+  `Meeting {date}.md` and a `Project` folder with `src\` and `.gitignore`. Hidden and system
+  items, Office lock files (`~$…`) and links are not listed.
+- The entry opens a small picker at the cursor: folders first, then files, in natural
+  order ("2" before "10"), each with its shell icon and folders tagged **folder**. Typing
+  filters (names starting with the text first), arrows and `PgUp`/`PgDn` move, `Enter` or
+  a click creates, `Esc` or clicking elsewhere closes, `Ctrl+O` opens the templates folder.
+- The copy goes into the folder under a free name, numbered like Explorer does
+  (`Notes.txt` → `Notes (2).txt`, `Project` → `Project (2)`); folders are copied with
+  everything inside (links and junctions are skipped). Copies are new files with the
+  current time; read-only and other attributes are not carried over. Then Explorer selects
+  the new item with its name ready to edit, as after its own "New" (on a folder that is not
+  open, a window opens on it).
+- `{date}` (`2026-12-25`), `{time}` (`14-30` in names) and `{user}` are replaced in names,
+  also inside copied folders. With `new_plus.replace_in_files = true` they are replaced
+  inside text files under 1 MB as well (`{time}` as `14:30`): UTF-8 with or without BOM,
+  UTF-16 with BOM; the encoding is kept and anything else is copied byte for byte.
+- Copying runs on a worker thread, so a big template folder never freezes anything; an
+  error comes as a notification and whatever was half-created is removed.
+
+Why a picker and not a submenu with one entry per template: a static cascading menu needs
+a registry key per template, rebuilt whenever the folder changes (so the folder would have
+to be watched all the time), and a dynamic one needs a shell extension DLL loaded into
+every Explorer process. One fixed entry never goes stale and costs nothing while idle.
+
 ### Peek details
 
 Select a file (or folder) in File Explorer or on the desktop and press `Ctrl+Space`: a
@@ -711,7 +747,8 @@ its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. 
 `--run image_resizer "C:\photo.jpg"`; without one, Registry Preview asks for a file and
 `peek` previews the selection of the front File Explorer window), and `workspaces` (with a
 name it restores that workspace: `--run workspaces "Coding"`; without, it opens the list).
-`--run about` opens the About window.
+`--run new_plus "C:\folder"` opens the New+ picker for that folder (without a folder, it
+opens the templates folder). `--run about` opens the About window.
 
 ## Design
 
@@ -815,6 +852,7 @@ src/
     keyboard_manager.rs file_locksmith.rs image_resizer.rs power_menu.rs awake.rs zoom.rs
     workspaces.rs    save and restore window layouts (workspaces.ini)
     shortcut_guide.rs hold Win: overlay of RustToys and Windows shortcuts
+    new_plus.rs      "New from template": templates folder, picker, collision-safe copy
     peek/            Explorer selection and preview handlers (shell.rs), workers (load.rs),
                      viewer window, formats.rs: file kinds, text decoding, natural sort
 ```
@@ -939,6 +977,12 @@ presets = Small 854x480; Medium 1366x768; Large 1920x1080; Phone 320x568; Half 5
 ; 1-100, for JPEG (and WebP) copies
 jpeg_quality = 90
 
+[new_plus]
+; files and folders in here are the templates (environment variables allowed)
+templates = %APPDATA%\RustToys\Templates
+; also replace {date} {time} {user} inside text files under 1 MB, not only in names
+replace_in_files = false
+
 [peek]
 ; only registered while File Explorer or the desktop is in front
 hotkey = Ctrl+Space
@@ -1011,7 +1055,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] **Shortcut Guide**: hold `Win` to see the Windows and RustToys shortcuts.
 - [x] **Mouse Jump**: jump across large or multiple monitors by clicking on a thumbnail of
       the desktop.
-- [ ] **New+**: "New from template" in Explorer's context menu, from a folder of templates.
+- [x] **New+**: "New from template" in Explorer's context menu, from a folder of templates.
 - [x] **Text snippets**: type an abbreviation (`;mail`) and it expands into a longer text.
 - [x] **Hosts File Editor**: view and toggle entries of the `hosts` file, elevating only to save.
 - [x] **Environment Variables**: edit user and system variables, with `PATH` as a list.
