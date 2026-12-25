@@ -2,15 +2,21 @@
 //!
 //! ```ini
 //! [keyboard_manager]
-//! remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; ScrollLock -> None
+//! remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; ScrollLock -> None; F13 -> "Best regards"
 //! ```
 //!
 //! A key mapped to a key (`CapsLock -> Ctrl`) is held down for as long as the original:
-//! it works for modifiers too. Anything involving a shortcut is sent as one press.
+//! it works for modifiers too. Anything involving a shortcut is sent as one press; a
+//! quoted target is typed as text.
+//!
+//! A rule can start with a list of apps (executable names): `[code.exe, devenv] Ctrl+Q ->
+//! Alt+F4` applies only in those apps, `[!game.exe] CapsLock -> Esc` everywhere but there.
+//! Rules for named apps win over the others for the same key.
 //!
 //! The low-level keyboard hook runs on a thread of its own with its own message loop, so
 //! a busy window on the UI thread can never delay typing. It exists only while the module
-//! is on and has at least one rule.
+//! is on and has at least one rule. With per-app rules, that thread also keeps the name of
+//! the foreground app up to date (a WinEvent hook, see `keys::watch_foreground`).
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -44,15 +50,47 @@ struct Combo {
     vk: u16,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Target {
     Combo(Combo),
     /// `-> None`: the key does nothing.
     Disabled,
+    /// `-> "text"`: types the text.
+    Text(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Where a rule applies, by foreground executable (normalized names).
+#[derive(Clone, Debug, PartialEq)]
+enum Scope {
+    All,
+    /// `[code.exe, devenv.exe]`
+    Only(Vec<String>),
+    /// `[!game.exe]`
+    Except(Vec<String>),
+}
+
+impl Scope {
+    fn applies(&self, app: &str) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Only(apps) => apps.iter().any(|a| a == app),
+            Scope::Except(apps) => !apps.iter().any(|a| a == app),
+        }
+    }
+
+    /// Rules for named apps are tried first.
+    fn rank(&self) -> u8 {
+        match self {
+            Scope::Only(_) => 0,
+            Scope::Except(_) => 1,
+            Scope::All => 2,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 struct Rule {
+    scope: Scope,
     from: Combo,
     to: Target,
 }
@@ -70,7 +108,7 @@ impl Module for KeyboardManager {
         "Keyboard Manager"
     }
     fn description(&self) -> &'static str {
-        "Remaps keys and shortcuts (CapsLock -> Esc, Ctrl+Q -> Alt+F4): rules in config.ini"
+        "Remaps keys and shortcuts (CapsLock -> Esc, Ctrl+Q -> Alt+F4), also per app or to a text: rules in config.ini"
     }
     fn glyph(&self) -> char {
         '\u{E765}' // Keyboard
@@ -207,26 +245,114 @@ fn parse_combo(s: &str) -> Option<Combo> {
     })
 }
 
-/// `"A -> B; C -> D"`. Returns the valid rules and the text of the invalid ones.
+/// Splits the rules at `;`, except inside a quoted text (where `\"` does not end it).
+fn split_rules(s: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut start, mut quoted, mut escaped) = (0, false, false);
+    for (i, c) in s.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out.into_iter().map(str::trim).filter(|i| !i.is_empty()).collect()
+}
+
+/// `"text"` with `\n`, `\t`, `\"` and `\\` escapes.
+fn parse_text(s: &str) -> Result<String, String> {
+    let inner = s
+        .strip_prefix('"')
+        .and_then(|r| r.strip_suffix('"'))
+        .ok_or("the text needs a closing quote")?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Err("a quote inside the text must be written \\\"".into()),
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => return Err("the text needs a closing quote".into()),
+            },
+            c => out.push(c),
+        }
+    }
+    if out.is_empty() {
+        return Err("the text is empty".into());
+    }
+    Ok(out)
+}
+
+/// `[a.exe, b]` or `[!a.exe]` at the start of a rule: the scope and the rest.
+fn parse_scope(item: &str) -> Result<(Scope, &str), String> {
+    let Some(rest) = item.strip_prefix('[') else {
+        return Ok((Scope::All, item));
+    };
+    let (list, rest) = rest.split_once(']').ok_or("the app list needs a closing ]")?;
+    let (except, list) = match list.trim().strip_prefix('!') {
+        Some(l) => (true, l),
+        None => (false, list),
+    };
+    let apps: Vec<String> = list
+        .split(',')
+        .map(keys::normalize_app)
+        .filter(|a| !a.is_empty())
+        .collect();
+    if apps.is_empty() {
+        return Err("the app list is empty".into());
+    }
+    if apps.iter().any(|a| a.starts_with('!')) {
+        return Err("put ! once, before the whole list: [!a.exe, b.exe]".into());
+    }
+    let scope = if except {
+        Scope::Except(apps)
+    } else {
+        Scope::Only(apps)
+    };
+    Ok((scope, rest.trim()))
+}
+
+/// One rule: `[apps] From -> To`, To being a key, a shortcut, `None` or `"text"`.
+fn parse_rule(item: &str) -> Result<Rule, String> {
+    let (scope, rest) = parse_scope(item)?;
+    let (from, to) = rest.split_once("->").ok_or("missing ->")?;
+    let (from, to) = (from.trim(), to.trim());
+    let from = parse_combo(from).ok_or_else(|| format!("unknown key or shortcut \"{from}\""))?;
+    let to = if to.eq_ignore_ascii_case("none") || to.eq_ignore_ascii_case("disabled") {
+        Target::Disabled
+    } else if to.starts_with('"') {
+        Target::Text(parse_text(to)?)
+    } else {
+        Target::Combo(parse_combo(to).ok_or_else(|| format!("unknown key or shortcut \"{to}\""))?)
+    };
+    Ok(Rule { scope, from, to })
+}
+
+/// `"A -> B; [app.exe] C -> D"`. Returns the valid rules (per-app ones first, otherwise in
+/// the written order) and, for the invalid ones, their text with the reason.
 fn parse_rules(s: &str) -> (Vec<Rule>, Vec<String>) {
     let mut rules = Vec::new();
     let mut errors = Vec::new();
-    for item in s.split(';').map(str::trim).filter(|i| !i.is_empty()) {
-        let rule = item.split_once("->").and_then(|(from, to)| {
-            let from = parse_combo(from)?;
-            let to = to.trim();
-            let to = if to.eq_ignore_ascii_case("none") || to.eq_ignore_ascii_case("disabled") {
-                Target::Disabled
-            } else {
-                Target::Combo(parse_combo(to)?)
-            };
-            Some(Rule { from, to })
-        });
-        match rule {
-            Some(r) => rules.push(r),
-            None => errors.push(format!("\"{item}\"")),
+    for item in split_rules(s) {
+        match parse_rule(item) {
+            Ok(r) => rules.push(r),
+            Err(why) => errors.push(format!("\"{item}\" ({why})")),
         }
     }
+    rules.sort_by_key(|r| r.scope.rank()); // stable: keeps the written order otherwise
     (rules, errors)
 }
 
@@ -261,6 +387,8 @@ fn concrete(vk: u16) -> u16 {
 
 struct HookState {
     rules: Vec<Rule>,
+    /// Some rules depend on the foreground app.
+    per_app: bool,
     /// Keys whose press was turned into a tap: their release is swallowed too.
     swallowed: HashSet<u16>,
     /// Key-to-key mappings currently held down: original key -> injected key.
@@ -271,16 +399,22 @@ struct HookState {
 static STATE: Mutex<Option<HookState>> = Mutex::new(None);
 
 fn start(rules: Vec<Rule>) -> Option<HookThread> {
+    let per_app = rules.iter().any(|r| r.scope != Scope::All);
     HookThread::start(
         on_key,
         move || {
+            if per_app {
+                keys::watch_foreground();
+            }
             *STATE.lock().unwrap() = Some(HookState {
                 rules,
+                per_app,
                 swallowed: HashSet::new(),
                 held: Vec::new(),
             })
         },
         || {
+            keys::unwatch_foreground();
             // Release anything we are still holding down for the user.
             let held = STATE.lock().unwrap().take().map(|st| st.held).unwrap_or_default();
             let ups: Vec<INPUT> = held.iter().map(|&(_, to)| keys::key(to, false)).collect();
@@ -343,6 +477,34 @@ fn tap_sequence(held: &[u16], to: Combo) -> Vec<INPUT> {
     seq
 }
 
+/// The events that type `text` with none of the user's modifiers active (so `Ctrl+M ->
+/// "x"` does not send `Ctrl+x`), then put them back as they were.
+fn text_sequence(held: &[u16], text: &str) -> Vec<INPUT> {
+    let mut seq = Vec::new();
+    if held.iter().any(|&k| modifier_bit(k) & (ALT | WIN) != 0) {
+        seq.push(keys::key(DUMMY, true));
+        seq.push(keys::key(DUMMY, false));
+    }
+    seq.extend(held.iter().map(|&k| keys::key(k, false)));
+    seq.extend(keys::text(text));
+    seq.extend(held.iter().map(|&k| keys::key(k, true)));
+    seq
+}
+
+/// The rule for key `vk` pressed with the modifiers `mods` (not counting `vk` itself) in
+/// `app`, if any.
+fn find_rule<'a>(rules: &'a [Rule], vk: u16, mods: u8, app: &str) -> Option<&'a Rule> {
+    let applicable = || {
+        rules
+            .iter()
+            .filter(|r| key_matches(r.from.vk, vk) && r.scope.applies(app))
+    };
+    applicable()
+        .find(|r| r.from.mods == 0 && modifier_bit(vk) != 0 || r.from.mods == mods)
+        // Key-to-key rules apply whatever else is held (CapsLock -> Esc with Shift).
+        .or_else(|| applicable().find(|r| is_key_to_key(r)))
+}
+
 /// Decides what happens to one key event; `true` swallows it.
 fn handle_key(state: &mut HookState, vk: u16, down: bool) -> bool {
     if !down {
@@ -353,24 +515,19 @@ fn handle_key(state: &mut HookState, vk: u16, down: bool) -> bool {
         }
         return state.swallowed.remove(&vk);
     }
+    // Cheap test first: most keys have no rule at all.
+    if !state.rules.iter().any(|r| key_matches(r.from.vk, vk)) {
+        return false;
+    }
     let held = held_modifiers();
     // A modifier being pressed is not part of the "held" set for its own rule.
     let mods = mask_of(&held.iter().copied().filter(|&k| k != vk).collect::<Vec<_>>());
-    let Some(rule) = state
-        .rules
-        .iter()
-        .find(|r| {
-            key_matches(r.from.vk, vk) && (r.from.mods == 0 && modifier_bit(vk) != 0 || r.from.mods == mods)
-        })
-        .or_else(|| {
-            // Key-to-key rules apply whatever else is held (CapsLock -> Esc with Shift).
-            state
-                .rules
-                .iter()
-                .find(|r| key_matches(r.from.vk, vk) && is_key_to_key(r))
-        })
-        .copied()
-    else {
+    let rule = if state.per_app {
+        keys::with_foreground_exe(|app| find_rule(&state.rules, vk, mods, app).cloned())
+    } else {
+        find_rule(&state.rules, vk, mods, "").cloned()
+    };
+    let Some(rule) = rule else {
         return false;
     };
     match rule.to {
@@ -389,6 +546,11 @@ fn handle_key(state: &mut HookState, vk: u16, down: bool) -> bool {
             keys::send(&tap_sequence(&others, to));
             state.swallowed.insert(vk);
         }
+        Target::Text(ref text) => {
+            let others: Vec<u16> = held.into_iter().filter(|&k| k != vk).collect();
+            keys::send(&text_sequence(&others, text));
+            state.swallowed.insert(vk);
+        }
     }
     true
 }
@@ -402,15 +564,17 @@ mod tests {
     fn parses_rules() {
         let (rules, errors) =
             parse_rules("CapsLock -> Esc; Ctrl+Q -> Alt+F4 ; ScrollLock -> None; Foo -> A; ");
-        assert_eq!(errors, vec!["\"Foo -> A\""]);
+        assert_eq!(errors, vec!["\"Foo -> A\" (unknown key or shortcut \"Foo\")"]);
         assert_eq!(
             rules,
             vec![
                 Rule {
+                    scope: Scope::All,
                     from: Combo { mods: 0, vk: 0x14 },
                     to: Target::Combo(Combo { mods: 0, vk: 0x1B })
                 },
                 Rule {
+                    scope: Scope::All,
                     from: Combo {
                         mods: CTRL,
                         vk: b'Q' as u16
@@ -418,9 +582,116 @@ mod tests {
                     to: Target::Combo(Combo { mods: ALT, vk: 0x73 })
                 },
                 Rule {
+                    scope: Scope::All,
                     from: Combo { mods: 0, vk: 0x91 },
                     to: Target::Disabled
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_per_app_rules_and_puts_them_first() {
+        let (rules, errors) = parse_rules(
+            "CapsLock -> Esc; [code.exe, DevEnv] Ctrl+Q -> Alt+F4; [ !Game.exe ] CapsLock -> None",
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let scopes: Vec<&Scope> = rules.iter().map(|r| &r.scope).collect();
+        assert_eq!(
+            scopes,
+            vec![
+                &Scope::Only(vec!["code.exe".into(), "devenv.exe".into()]),
+                &Scope::Except(vec!["game.exe".into()]),
+                &Scope::All,
+            ]
+        );
+        assert!(rules[0].scope.applies("devenv.exe"));
+        assert!(!rules[0].scope.applies("notepad.exe"));
+        assert!(!rules[1].scope.applies("game.exe"));
+        assert!(rules[1].scope.applies(""));
+    }
+
+    #[test]
+    fn parses_key_to_text() {
+        let (rules, errors) = parse_rules(r#"F13 -> "Best regards; me"; Ctrl+Alt+M -> "a\"b\\c\nd""#);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(rules[0].from, Combo { mods: 0, vk: 0x7C });
+        assert_eq!(
+            rules[0].to,
+            Target::Text("Best regards; me".into()),
+            "; inside quotes"
+        );
+        assert_eq!(rules[1].from.mods, CTRL | ALT);
+        assert_eq!(rules[1].to, Target::Text("a\"b\\c\nd".into()));
+        assert!(!is_key_to_key(&rules[0]), "text is sent as one press");
+    }
+
+    #[test]
+    fn reports_errors_with_the_rule_text() {
+        let (rules, errors) = parse_rules(
+            r#"CapsLock; [code.exe Ctrl+Q -> Esc; [] A -> B; [a.exe, !b.exe] A -> B; F14 -> "";
+               F15 -> "a" "b"; A -> Ctrl+Nope; F16 -> "open; rest"#,
+        );
+        assert!(rules.is_empty(), "{rules:?}");
+        assert_eq!(
+            errors,
+            vec![
+                "\"CapsLock\" (missing ->)",
+                "\"[code.exe Ctrl+Q -> Esc\" (the app list needs a closing ])",
+                "\"[] A -> B\" (the app list is empty)",
+                "\"[a.exe, !b.exe] A -> B\" (put ! once, before the whole list: [!a.exe, b.exe])",
+                "\"F14 -> \"\"\" (the text is empty)",
+                "\"F15 -> \"a\" \"b\"\" (a quote inside the text must be written \\\")",
+                "\"A -> Ctrl+Nope\" (unknown key or shortcut \"Ctrl+Nope\")",
+                "\"F16 -> \"open; rest\" (the text needs a closing quote)",
+            ]
+        );
+        assert_eq!(
+            parse_rule(r#"F13 -> "x"#).unwrap_err(),
+            "the text needs a closing quote"
+        );
+    }
+
+    #[test]
+    fn finds_the_rule_for_the_foreground_app() {
+        let (rules, _) =
+            parse_rules("[code.exe] CapsLock -> F1; [!game.exe] CapsLock -> Esc; Ctrl+Q -> Alt+F4");
+        let to = |app: &str, vk: u16, mods: u8| find_rule(&rules, vk, mods, app).map(|r| r.to.clone());
+        let key = |vk| Some(Target::Combo(Combo { mods: 0, vk }));
+        assert_eq!(to("code.exe", 0x14, 0), key(0x70), "the app's own rule wins");
+        assert_eq!(to("notepad.exe", 0x14, 0), key(0x1B));
+        assert_eq!(to("game.exe", 0x14, 0), None);
+        assert_eq!(to("game.exe", 0x14, SHIFT), None);
+        assert_eq!(
+            to("notepad.exe", 0x14, SHIFT),
+            key(0x1B),
+            "key to key ignores modifiers"
+        );
+        assert!(to("game.exe", b'Q' as u16, CTRL).is_some());
+        assert_eq!(to("game.exe", b'Q' as u16, 0), None);
+    }
+
+    #[test]
+    fn text_releases_modifiers_and_puts_them_back() {
+        let seq: Vec<(u16, u16, bool)> = text_sequence(&[0xA2, 0xA4], "é")
+            .iter()
+            .map(|i| unsafe {
+                let k = i.Anonymous.ki;
+                (k.wVk.0, k.wScan, k.dwFlags.contains(KEYEVENTF_KEYUP))
+            })
+            .map(|(vk, scan, up)| (vk, if vk == 0 { scan } else { 0 }, up))
+            .collect();
+        assert_eq!(
+            seq,
+            vec![
+                (DUMMY, 0, false),
+                (DUMMY, 0, true),
+                (0xA2, 0, true),
+                (0xA4, 0, true),
+                (0, 0xE9, false),
+                (0, 0xE9, true),
+                (0xA2, 0, false),
+                (0xA4, 0, false),
             ]
         );
     }

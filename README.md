@@ -34,7 +34,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
 | **Zoom** | `Win+Shift+Z` | Magnifies the screen around the cursor for presentations; wheel or `+`/`-` change the level |
 | **Workspaces** | `Win+Ctrl+Alt+W` | Saves the open app windows and where they are under a name; restoring moves them back and starts the missing apps |
-| **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), rules in `config.ini` |
+| **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), per app or to a text, rules in `config.ini` |
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Power Menu** | `Win+Ctrl+Alt+P` | Lock, sleep, hibernate, sign out, restart, shut down or turn the screen off, from the keyboard |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
@@ -158,7 +158,7 @@ Rules go in `config.ini`, separated by `;`, and apply after "Reload settings":
 
 ```ini
 [keyboard_manager]
-remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; RAlt -> RCtrl; ScrollLock -> None
+remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; RAlt -> RCtrl; ScrollLock -> None; F13 -> "Best regards,\nSamuele"; [code.exe, devenv] Ctrl+Shift+D -> Ctrl+D; [!game.exe] Win -> None
 ```
 
 - A key mapped to a key is held down for as long as the original, so modifiers work too
@@ -169,10 +169,24 @@ remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; RAlt -> RCtrl; ScrollLock -> None
   only one. Key names: letters, digits, `F1`-`F24`, `Num0`-`Num9`, arrows, `Home`, `End`,
   `PgUp`, `PgDn`, `Insert`, `Delete`, `Backspace`, `Tab`, `Enter`, `Space`, `Esc`, `CapsLock`,
   `NumLock`, `ScrollLock`, `Pause`, `PrintScreen`, `Apps`, media and volume keys.
+- **Key to text**: a quoted target is typed as Unicode text, whatever the keyboard layout:
+  `F13 -> "text"`, `Ctrl+Alt+M -> "name@example.com"`. Inside the quotes `\n` is Enter, `\t`
+  Tab, `\"` a quote and `\\` a backslash; a `;` does not end the rule. Modifiers held for the
+  shortcut are released while the text is typed and put back afterwards.
+- **Per-app rules**: a list of executables in brackets before a rule limits it to those apps
+  (`[code.exe, devenv] Ctrl+Q -> Alt+F4`); with `!` first it applies everywhere except there
+  (`[!game.exe, steam.exe] Win -> None`). Names are case-insensitive and `.exe` may be left
+  out. For the same key, rules for named apps win over `[!...]` rules, which win over rules
+  without a list; otherwise the first written wins. Store apps (UWP) run inside
+  `applicationframehost.exe`, which is the name they match.
 
-Rules that cannot be read are reported in a notification and skipped. The keyboard hook runs
-on a thread of its own, so a busy window can never delay typing, and exists only while the
-module is on and has rules. Keys RustToys sends are marked, so rules never chain.
+Rules that cannot be read are reported in a notification with the reason
+(`"Foo -> A" (unknown key or shortcut "Foo")`) and skipped. The keyboard hook runs on a
+thread of its own, so a busy window can never delay typing, and exists only while the module
+is on and has rules. With per-app rules the same thread keeps the name of the foreground app
+in memory, refreshed by a WinEvent hook (`EVENT_SYSTEM_FOREGROUND`) when another window
+comes to the front: a keystroke only compares strings, it never queries processes. Without
+per-app rules that hook is not installed. Keys RustToys sends are marked, so rules never chain.
 
 ### Clipboard History details
 
@@ -535,7 +549,8 @@ delay_ms = 250
 language = it
 
 [keyboard_manager]
-remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4
+; [apps] From -> To; To is a key, a shortcut, None or a "quoted text"
+remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4; [code.exe] F13 -> "TODO: "
 
 [zoom]
 ; starting magnification, 1.25-8
@@ -617,8 +632,8 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] Color Picker: history of picked colours, HSL and other formats.
 - [ ] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
-- [ ] Keyboard Manager: rules that apply only in some apps, remapping a key to a text, an
-      editor for the rules in the Settings window.
+- [x] Keyboard Manager: rules that apply only in some apps, remapping a key to a text.
+- [ ] Keyboard Manager: an editor for the rules in the Settings window.
 - [ ] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
 - [ ] Text Snippets: per-app snippets, an editor in the Settings window.
