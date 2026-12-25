@@ -683,6 +683,26 @@ filter, then closes.
   say; nothing is dropped otherwise, and untouched entries keep their exact spelling
   (quoted entries containing `;` included). Network paths are not checked. "Edit as text"
   and "Edit as list" switch between the two views without changing the value.
+- **Secret values are hidden** (option `env_vars.mask_secrets`, on by default): a variable
+  whose name looks secret shows `•••••••• (46 chars)` instead of its value, and is tagged
+  `secret`. The name is split into words (`GITHUB_TOKEN`, `githubToken` and `GitHub-Token`
+  all give `GITHUB` + `TOKEN`); it is secret if a word is `TOKEN`, `SECRET`, `PASSWORD`,
+  `PASSWD`, `PASS`, `PWD`, `PASSPHRASE`, `CREDENTIAL(S)`, `AUTH`, `AUTHORIZATION`, `BEARER`,
+  `APIKEY`, `PAT`, `COOKIE`, `WEBHOOK` or `DSN` (or ends in `TOKEN`, `PASSWORD`, `SECRET`,
+  as in `PGPASSWORD`), if it has `API KEY`, `ACCESS KEY`, `PRIVATE KEY`, `CLIENT SECRET` or
+  `CONNECTION STRING`, or if it ends in `KEY`. Words count only whole, so `KEYBOARD_LAYOUT`,
+  `HOTKEY`, `GIT_AUTHOR_NAME` and `GIT_ASKPASS` stay visible; so do names that describe a
+  secret rather than hold it (`TOKEN_URL`, `PASSWORD_FILE`, `SSH_AUTH_SOCK`,
+  `AWS_ACCESS_KEY_ID`, `GIT_CREDENTIAL_HELPER`), `PUBLIC_KEY`, and `PWD` / `OLDPWD` (the
+  working directory of Unix shells). Whatever the name, a value that is plainly a
+  credential is hidden too: a token with a well-known prefix (`ghp_`, `github_pat_`,
+  `glpat-`, `sk-`, `sk_live_`, `xoxb-`, `hf_`, `npm_`, `AIza`, `AKIA`...), a JWT
+  (`eyJ….….…`), a Telegram bot token (`123456:ABC…`), a PEM private key or a URL with a
+  password (`postgres://user:pw@host`). The eye on a row shows that value until the window
+  closes (click again to hide it); **Show secrets** in the list header, off every time the
+  window opens, shows them all. The filter matches hidden values only once they are shown
+  (names always match). Editing a hidden value keeps it as dots, with an eye next to the
+  field; "Edit as list" waits until it is shown.
 - **Warnings** (they never block saving): a value longer than 32,767 characters, which
   Windows will not pass to programs, and a `Path` longer than 2,047, which some older
   programs cut short.
@@ -844,7 +864,8 @@ src/
     launcher/        app index, open windows, matcher, calculator, units, web search, UI
     window_walker.rs Alt+Tab with search, on the launcher's window list
     hosts_editor/    window and elevated save; parse.rs: lossless hosts parser
-    env_vars/        window; store.rs: registry and --env-save; model.rs: lists, diff
+    env_vars/        window; store.rs: registry and --env-save; model.rs: lists, diff;
+                     secrets.rs: which names and values are hidden
     registry_preview/ window and import; parse.rs: .reg parser; diff.rs: plan, comparison,
                      key tree; live.rs: read-only registry access
     window_layouts/  zone geometry, drag tracking and snapping, zones overlay, layout chooser
@@ -978,6 +999,10 @@ step = 0.5
 presets = Small 854x480; Medium 1366x768; Large 1920x1080; Phone 320x568; Half 50%
 ; 1-100, for JPEG (and WebP) copies
 jpeg_quality = 90
+
+[env_vars]
+; show values of variables such as API_KEY or GITHUB_TOKEN as dots until revealed
+mask_secrets = true
 
 [peek]
 ; only registered while File Explorer or the desktop is in front

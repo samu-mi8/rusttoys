@@ -7,16 +7,20 @@
 //! changed (see [`model::diff`]): User values directly, System values through an elevated
 //! copy of `rusttoys.exe --env-save <file>` (one UAC prompt) unless RustToys already runs
 //! elevated; then `WM_SETTINGCHANGE` "Environment" tells running programs. The app itself
-//! is never elevated for this. The window exists only while open: the module holds nothing
+//! is never elevated for this. Values of variables that look secret (see [`secrets`]) show
+//! as dots until revealed, one row at a time or all with "Show secrets" (option
+//! `env_vars.mask_secrets`). The window exists only while open: the module holds nothing
 //! otherwise.
 
 pub mod model;
+mod secrets;
 mod store;
 
 pub use store::save_from_temp;
 
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -78,12 +82,21 @@ const BUTTON_W: i32 = 100;
 const NEW_W: i32 = 130;
 const TAB_W: i32 = 96;
 const NAME_COL: i32 = 240;
-const ACTIONS_W: i32 = 100;
+const ACTIONS_W: i32 = 132;
+const SHOW_SECRETS_W: i32 = 120;
 // The list editor.
 const ENTRIES_TOP: i32 = 140;
 const ENTRY_H: i32 = 30;
 const SIDE_W: i32 = 150;
 const TOOL_H: i32 = 26;
+
+/// Segoe Fluent Icons: an open eye (the value is hidden: click to show it) and a crossed
+/// one (the value is shown: click to hide it).
+const GLYPH_SHOW: &str = "\u{E890}"; // View
+const GLYPH_HIDE: &str = "\u{ED1A}"; // Hide
+
+/// Option `env_vars.mask_secrets`: hide the values of variables that look secret.
+static MASK_SECRETS: AtomicBool = AtomicBool::new(true);
 
 #[derive(Default)]
 pub struct EnvVars;
@@ -101,7 +114,28 @@ impl Module for EnvVars {
     fn glyph(&self) -> char {
         '\u{E943}' // Code
     }
-    fn enable(&mut self, _cfg: &Config) {}
+    fn default_options(&self, cfg: &mut Config) {
+        cfg.set_default("env_vars.mask_secrets", true);
+    }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::bool(
+            "mask_secrets",
+            "Hide secret values",
+            "Values of variables such as API_KEY or GITHUB_TOKEN show as dots until revealed",
+        )];
+        OPTIONS
+    }
+    fn enable(&mut self, cfg: &Config) {
+        MASK_SECRETS.store(cfg.bool("env_vars.mask_secrets", true), Ordering::Relaxed);
+    }
+    /// Keeps an open window (and its unsaved edits): only the masking changes.
+    fn reconfigure(&mut self, cfg: &Config) {
+        self.enable(cfg);
+        if let Some(win) = unsafe { WINDOW.load(Ordering::Relaxed).as_mut() } {
+            win.refilter();
+        }
+    }
     fn disable(&mut self) {
         close();
     }
@@ -348,6 +382,26 @@ struct Draft {
     kind_auto: bool,
     body: Body,
     error: Option<&'static str>,
+    /// The eye of the value field was clicked: a secret value is shown while editing.
+    revealed: bool,
+}
+
+const DOT: char = '\u{2022}';
+
+/// What a hidden value field shows: one dot per character, the caret at the same place.
+fn masked_field(field: &TextField) -> TextField {
+    let mut shown = TextField::with(&DOT.to_string().repeat(field.text.chars().count()));
+    shown.caret = field.text[..field.caret].chars().count() * DOT.len_utf8();
+    shown
+}
+
+/// The caret in `field` for a caret placed at `caret` in its [`masked_field`].
+fn unmask_caret(field: &TextField, caret: usize) -> usize {
+    field
+        .text
+        .char_indices()
+        .nth(caret / DOT.len_utf8())
+        .map_or(field.text.len(), |(i, _)| i)
 }
 
 impl Draft {
@@ -402,11 +456,14 @@ enum Hit {
     Tab(Scope),
     Filter,
     New,
+    ShowSecrets,
+    Reveal(usize),
     Edit(usize),
     Delete(usize),
     Row(usize),
     Name,
     Value,
+    RevealField,
     Kind,
     SwitchBody,
     Entry(usize),
@@ -461,6 +518,7 @@ struct Columns {
     name: RECT,
     value: RECT,
     warn: RECT,
+    eye: RECT,
     edit: RECT,
     delete: RECT,
 }
@@ -470,6 +528,8 @@ struct Columns {
 struct PanelRects {
     name: RECT,
     value: RECT,
+    /// Show / hide button right of the value field, for a secret value.
+    eye: Option<RECT>,
     kind: RECT,
     switch: RECT,
     cancel: RECT,
@@ -509,6 +569,11 @@ struct Window {
     /// Set after warning that the registry changed meanwhile: the next Save goes ahead.
     overwrite: bool,
     message: Option<(String, Tone)>,
+    /// "Show secrets" in the list header: every value shown. Off on every open.
+    show_secrets: bool,
+    /// Secret values shown one at a time with their row's eye, by scope and lower-case
+    /// name, until the window closes or "Show secrets" is switched off.
+    revealed: HashSet<(usize, String)>,
 }
 
 const STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
@@ -558,6 +623,8 @@ impl Window {
                 elevated: is_elevated(),
                 overwrite: false,
                 message: None,
+                show_secrets: false,
+                revealed: HashSet::new(),
             }));
             let work = mi.rcWork;
             let (w, h) = (*me).outer_size(WIDTH, HEIGHT);
@@ -668,6 +735,79 @@ impl Window {
         self.refilter();
     }
 
+    // Secrets --------------------------------------------------------------
+
+    /// Whether secret values are hidden at all: the option is on and "Show secrets" off.
+    fn mask_on(&self) -> bool {
+        MASK_SECRETS.load(Ordering::Relaxed) && !self.show_secrets
+    }
+
+    fn reveal_key(&self, name: &str) -> (usize, String) {
+        (scope_index(self.tab), name.to_lowercase())
+    }
+
+    fn is_revealed(&self, name: &str) -> bool {
+        self.revealed.contains(&self.reveal_key(name))
+    }
+
+    /// Whether a variable of the current tab gets an eye: a secret while masking is on.
+    fn row_secret(&self, var: &Var) -> bool {
+        self.mask_on() && secrets::is_secret(&var.name, &var.value)
+    }
+
+    /// Whether a variable of the current tab shows dots instead of its value.
+    fn row_masked(&self, var: &Var) -> bool {
+        self.row_secret(var) && !self.is_revealed(&var.name)
+    }
+
+    /// Whether the current tab has a secret: "Show secrets" is offered then.
+    fn any_secret(&self) -> bool {
+        MASK_SECRETS.load(Ordering::Relaxed)
+            && self
+                .scope()
+                .vars
+                .iter()
+                .any(|v| secrets::is_secret(&v.name, &v.value))
+    }
+
+    /// Whether the draft's value field gets an eye: a secret, by its current name or value.
+    fn draft_secret(&self, d: &Draft) -> bool {
+        self.mask_on() && matches!(d.body, Body::Text(_)) && secrets::is_secret(&d.name.text, &d.value())
+    }
+
+    /// Whether the draft's value field shows dots.
+    fn draft_masked(&self, d: &Draft) -> bool {
+        !d.revealed && self.draft_secret(d)
+    }
+
+    fn toggle_show_secrets(&mut self) {
+        self.show_secrets = !self.show_secrets;
+        if !self.show_secrets {
+            self.revealed.clear();
+        }
+        self.refilter();
+    }
+
+    fn toggle_reveal(&mut self, index: usize) {
+        let Some(v) = self.scope().vars.get(index) else {
+            return;
+        };
+        let key = self.reveal_key(&v.name);
+        if !self.revealed.remove(&key) {
+            self.revealed.insert(key);
+        }
+        self.refilter();
+    }
+
+    fn toggle_field_reveal(&mut self) {
+        if let Some(d) = &mut self.draft {
+            d.revealed = !d.revealed;
+            self.refresh();
+        }
+    }
+
+    /// Names always match the filter; values only where they are shown, so typing cannot
+    /// probe a hidden value.
     fn refilter(&mut self) {
         let q = self.filter.text.trim().to_lowercase();
         let vars = &self.scope().vars;
@@ -675,7 +815,7 @@ impl Window {
             .filter(|&i| {
                 q.is_empty()
                     || vars[i].name.to_lowercase().contains(&q)
-                    || vars[i].value.to_lowercase().contains(&q)
+                    || (!self.row_masked(&vars[i]) && vars[i].value.to_lowercase().contains(&q))
             })
             .collect();
         rows.sort_by_cached_key(|&i| vars[i].name.to_lowercase());
@@ -779,7 +919,10 @@ impl Window {
             Some(v) => (v.name.as_str(), v.kind, v.value.as_str()),
             None => ("", Kind::Sz, ""),
         };
-        let body = if var.is_some() && model::is_path_like(name, value) {
+        let revealed = var.as_ref().is_some_and(|v| self.is_revealed(&v.name));
+        // A hidden value opens as text, masked: the list editor would show its entries.
+        let hidden = self.mask_on() && !revealed && secrets::is_secret(name, value);
+        let body = if var.is_some() && !hidden && model::is_path_like(name, value) {
             Body::List(ListDraft::new(value))
         } else {
             Body::Text(TextField::with(value))
@@ -791,6 +934,7 @@ impl Window {
             kind_auto: var.is_none(),
             body,
             error: None,
+            revealed,
         });
         self.focus = if var.is_none() { Focus::Name } else { Focus::Value };
         if let Some(i) = index {
@@ -813,6 +957,9 @@ impl Window {
 
     /// Text field to list editor and back; both keep the value exactly.
     fn switch_body(&mut self) {
+        if self.draft.as_ref().is_some_and(|d| self.draft_masked(d)) {
+            return; // the list editor cannot hide entries: show the value first
+        }
         let Some(d) = &mut self.draft else { return };
         let value = d.value();
         d.body = match d.body {
@@ -1134,6 +1281,17 @@ impl Window {
         }
     }
 
+    /// "Show secrets", at the right end of the column headings.
+    fn show_secrets_rect(&self) -> RECT {
+        let right = self.client().right - self.s(MARGIN);
+        RECT {
+            left: right - self.s(SHOW_SECRETS_W),
+            top: self.s(COLUMNS_TOP),
+            right,
+            bottom: self.s(LIST_TOP),
+        }
+    }
+
     fn footer_top(&self) -> i32 {
         self.client().bottom - self.s(FOOTER)
     }
@@ -1171,11 +1329,13 @@ impl Window {
         let button = self.s(32);
         let delete = row.right - self.s(4) - button;
         let edit = delete - button;
+        let eye = edit - button;
         Columns {
             dot: span(row.left + self.s(6), name_left),
             name: span(name_left, value_left - self.s(12)),
             value: span(value_left, actions),
-            warn: span(actions, edit),
+            warn: span(actions, eye),
+            eye: span(eye, eye + button),
             edit: span(edit, edit + button),
             delete: span(delete, delete + button),
         }
@@ -1194,12 +1354,20 @@ impl Window {
             right: m + self.s(NAME_COL - 20).min(width / 3),
             bottom,
         };
+        let eye_w = self.s(CONTROL_H);
+        let secret = self.draft.as_ref().is_some_and(|d| self.draft_secret(d));
         let value = RECT {
             left: name.right + gap,
             top,
-            right: rc.right - m,
+            right: rc.right - m - if secret { eye_w + self.s(4) } else { 0 },
             bottom,
         };
+        let eye = secret.then_some(RECT {
+            left: rc.right - m - eye_w,
+            top,
+            right: rc.right - m,
+            bottom,
+        });
         let btop = bottom + self.s(10);
         let bbottom = btop + self.s(CONTROL_H - 4);
         let apply = RECT {
@@ -1228,6 +1396,7 @@ impl Window {
         PanelRects {
             name,
             value,
+            eye,
             kind,
             switch,
             cancel,
@@ -1393,8 +1562,14 @@ impl Window {
         if inside(self.filter_rect()) {
             return Hit::Filter;
         }
+        if self.any_secret() && inside(self.show_secrets_rect()) {
+            return Hit::ShowSecrets;
+        }
         if self.draft.is_some() {
             let p = self.panel_rects();
+            if p.eye.is_some_and(inside) {
+                return Hit::RevealField;
+            }
             for (r, hit) in [
                 (p.name, Hit::Name),
                 (p.value, Hit::Value),
@@ -1418,7 +1593,10 @@ impl Window {
                     continue;
                 }
                 let c = self.columns(row);
-                return if inside(c.edit) {
+                let secret = self.scope().vars.get(index).is_some_and(|v| self.row_secret(v));
+                return if secret && inside(c.eye) {
+                    Hit::Reveal(index)
+                } else if inside(c.edit) {
                     Hit::Edit(index)
                 } else if inside(c.delete) {
                     Hit::Delete(index)
@@ -1498,7 +1676,9 @@ impl Window {
             }
             Hit::Value | Hit::EntryField => {
                 let r = self.value_rect();
+                let masked = self.draft.as_ref().is_some_and(|d| self.draft_masked(d));
                 let caret = self.draft.as_ref().map(|d| match &d.body {
+                    Body::Text(f) if masked => unmask_caret(f, self.caret_at(&masked_field(f), r, pt.x)),
                     Body::Text(f) => self.caret_at(f, r, pt.x),
                     Body::List(l) => self.caret_at(&l.field, r, pt.x),
                 });
@@ -1527,6 +1707,9 @@ impl Window {
             Hit::Kind => self.toggle_kind(),
             Hit::SwitchBody => self.switch_body(),
             Hit::Tool(t) => self.tool(t),
+            Hit::ShowSecrets => self.toggle_show_secrets(),
+            Hit::Reveal(index) => self.toggle_reveal(index),
+            Hit::RevealField => self.toggle_field_reveal(),
             _ if busy => {}
             Hit::New => self.open_draft(None),
             Hit::Edit(index) => self.open_draft(Some(index)),
@@ -2014,6 +2197,37 @@ impl Window {
             c.value,
             DT_LEFT | DT_VCENTER,
         );
+        if self.any_secret() {
+            self.draw_check(
+                dc,
+                self.show_secrets_rect(),
+                "Show secrets",
+                self.show_secrets,
+                self.hover == Hit::ShowSecrets,
+            );
+        }
+    }
+
+    /// A glyph button: a rounded highlight under the mouse, then the glyph.
+    fn icon_button(&self, dc: HDC, r: RECT, glyph: &str, hovered: bool) {
+        let t = crate::ui::theme();
+        if hovered {
+            let pad = self.s(6);
+            round_rect(
+                dc,
+                RECT {
+                    left: r.left + pad,
+                    top: r.top + pad,
+                    right: r.right - pad,
+                    bottom: r.bottom - pad,
+                },
+                self.s(4),
+                t.chip_hover,
+                None,
+            );
+        }
+        let color = if hovered { t.text } else { t.subtle };
+        draw_text(dc, self.fonts.glyph, color, glyph, r, DT_CENTER | DT_VCENTER);
     }
 
     fn paint_rows(&self, dc: HDC, rc: RECT) {
@@ -2095,15 +2309,27 @@ impl Window {
                 },
                 fmt,
             );
+            let secret = self.row_secret(var);
+            let masked = secret && !self.is_revealed(&var.name);
+            let mut tag_left = c.name.left;
             if var.kind == Kind::Expand {
-                self.draw_tag(dc, c.name.left, mid2, "expand", t.subtle);
+                tag_left = self.draw_tag(dc, tag_left, mid2, "expand", t.subtle) + self.s(6);
             }
-            let path_like = model::is_path_like(&var.name, &var.value);
+            if secret {
+                self.draw_tag(dc, tag_left, mid2, "secret", t.subtle);
+            }
+            let hidden;
+            let shown = if masked {
+                hidden = secrets::masked(&var.value);
+                &hidden
+            } else {
+                &var.value
+            };
             draw_text(
                 dc,
                 self.fonts.body,
                 t.text,
-                &var.value,
+                shown,
                 RECT {
                     left: c.value.left,
                     right: c.value.right,
@@ -2111,6 +2337,8 @@ impl Window {
                 },
                 fmt,
             );
+            // Nothing below a hidden value: the entry count and expansion would leak it.
+            let path_like = !masked && model::is_path_like(&var.name, &var.value);
             let mut second = String::new();
             if path_like {
                 let n = model::split_list(&var.value)
@@ -2123,7 +2351,7 @@ impl Window {
                     format!("{n} entries")
                 };
             }
-            if var.kind == Kind::Expand {
+            if var.kind == Kind::Expand && !masked {
                 let expanded = store::expand(&var.value);
                 if expanded != var.value {
                     if !second.is_empty() {
@@ -2153,6 +2381,10 @@ impl Window {
                     c.warn,
                     DT_CENTER | DT_VCENTER,
                 );
+            }
+            if secret {
+                let glyph = if masked { GLYPH_SHOW } else { GLYPH_HIDE };
+                self.icon_button(dc, c.eye, glyph, self.hover == Hit::Reveal(index));
             }
             for (rect, glyph, hit) in [
                 (c.edit, "\u{E70F}", Hit::Edit(index)),     // Edit
@@ -2190,6 +2422,11 @@ impl Window {
                 (self.scroll + self.visible_rows()).min(self.rows.len()),
                 self.rows.len()
             );
+            let right = if self.any_secret() {
+                self.show_secrets_rect().left - self.s(12)
+            } else {
+                rc.right - m
+            };
             draw_text(
                 dc,
                 self.fonts.small,
@@ -2198,7 +2435,7 @@ impl Window {
                 RECT {
                     left: m,
                     top: self.s(COLUMNS_TOP),
-                    right: rc.right - m,
+                    right,
                     bottom: self.s(LIST_TOP),
                 },
                 DT_RIGHT | DT_VCENTER,
@@ -2214,6 +2451,12 @@ impl Window {
         let value = d.value();
         if let Some(w) = model::warning(&d.name.text, &value) {
             return (w.message().into(), Tone::Warn);
+        }
+        if self.draft_masked(d) {
+            return (
+                "Secret value hidden: the eye shows it. Enter applies, Esc cancels.".into(),
+                Tone::Quiet,
+            );
         }
         if let Body::List(l) = &d.body {
             let dup = l.duplicate.iter().filter(|f| **f).count();
@@ -2292,13 +2535,25 @@ impl Window {
             );
         }
         self.draw_field(dc, p.name, &d.name, "NAME", self.focus == Focus::Name);
+        let masked = self.draft_masked(d);
+        let hidden;
+        let field = if masked {
+            hidden = masked_field(value);
+            &hidden
+        } else {
+            value
+        };
         self.draw_field(
             dc,
             p.value,
-            value,
+            field,
             "Text, or %OTHER% to refer to another variable",
             self.focus == Focus::Value,
         );
+        if let Some(eye) = p.eye {
+            let glyph = if masked { GLYPH_SHOW } else { GLYPH_HIDE };
+            self.icon_button(dc, eye, glyph, self.hover == Hit::RevealField);
+        }
         self.draw_check(
             dc,
             p.kind,
@@ -2312,7 +2567,7 @@ impl Window {
             "Edit as list",
             self.hover == Hit::SwitchBody,
             false,
-            true,
+            !masked,
         );
         let (note, tone) = self.draft_note(d);
         draw_text(
@@ -2756,6 +3011,7 @@ mod tests {
             kind_auto: true,
             body: Body::Text(TextField::with("%USERPROFILE%\\x")),
             error: Some("old"),
+            revealed: false,
         };
         d.value_changed();
         assert_eq!(d.kind, Kind::Expand);
@@ -2764,6 +3020,26 @@ mod tests {
         d.kind = Kind::Sz;
         d.value_changed();
         assert_eq!(d.kind, Kind::Sz, "chosen by the user");
+    }
+
+    #[test]
+    fn masked_field_keeps_the_caret_and_hides_the_text() {
+        let mut f = TextField::with("aé€😀z");
+        f.caret = "aé€".len();
+        let shown = masked_field(&f);
+        assert_eq!(shown.text, DOT.to_string().repeat(5));
+        assert_eq!(shown.caret, 3 * DOT.len_utf8());
+        assert_eq!(unmask_caret(&f, shown.caret), f.caret);
+        for (dots, byte) in [
+            (0, 0),
+            (1, 1),
+            (4, "aé€😀".len()),
+            (5, f.text.len()),
+            (9, f.text.len()),
+        ] {
+            assert_eq!(unmask_caret(&f, dots * DOT.len_utf8()), byte);
+        }
+        assert_eq!(masked_field(&TextField::default()).text, "");
     }
 
     #[test]

@@ -24,7 +24,7 @@ jobs:
     name: Lint, test and build
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Toolchain choice: the MSVC target (x86_64-pc-windows-msvc) is the default on the
       # GitHub Windows runner, which already ships the Visual Studio build tools, so it
@@ -52,7 +52,7 @@ jobs:
         run: cargo build --release
 
       - name: Upload exe
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rusttoys-${{ github.sha }}
           path: target/release/rusttoys.exe
