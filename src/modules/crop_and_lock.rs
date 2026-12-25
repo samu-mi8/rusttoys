@@ -11,6 +11,9 @@
 //! 30%, through a layered window) and click-through (`T` or the menu: clicks land on
 //! whatever is below). A click-through window cannot be clicked back, so the module
 //! hotkey (or its tray entry) first makes every copy clickable again.
+//!
+//! With the second hotkey (or `Tab` in the selector) the crop holds the **real** window
+//! instead of a copy: see [`reparent`].
 
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 use std::sync::Mutex;
@@ -24,13 +27,15 @@ use windows::Win32::Graphics::Dwm::{
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, EndPaint,
-    InvalidateRect, SelectObject, SetBkMode, DT_CENTER, DT_VCENTER, FW_NORMAL, HDC, HFONT, PAINTSTRUCT,
-    SRCCOPY, TRANSPARENT,
+    InvalidateRect, MonitorFromRect, SelectObject, SetBkMode, DT_CENTER, DT_VCENTER, FW_NORMAL, HDC, HFONT,
+    MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentProcessId;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE, VK_TAB};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW, GetClientRect, GetForegroundWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
@@ -42,6 +47,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
     WS_THICKFRAME,
 };
+
+mod reparent;
 
 use super::Module;
 use crate::tray::{show_menu, MenuEntry};
@@ -101,30 +108,41 @@ impl Module for CropAndLock {
     }
     fn default_options(&self, cfg: &mut crate::config::Config) {
         cfg.set_default("crop_and_lock.opacity", 100);
+        cfg.set_default("crop_and_lock.reparent_hotkey", reparent::DEFAULT_HOTKEY);
     }
     fn options(&self) -> &'static [super::OptionSpec] {
         use super::OptionSpec as O;
-        const OPTIONS: &[O] = &[O::int(
-            "opacity",
-            "Opacity of new copies",
-            "Percent; Ctrl+wheel or right-click on a copy changes it",
-            MIN_OPACITY as i64,
-            100,
-            10,
-        )];
+        const OPTIONS: &[O] = &[
+            O::int(
+                "opacity",
+                "Opacity of new copies",
+                "Percent; Ctrl+wheel or right-click on a copy changes it",
+                MIN_OPACITY as i64,
+                100,
+                10,
+            ),
+            O::text(
+                "reparent_hotkey",
+                "Hotkey for the real window",
+                "Crops the real, usable window instead of a copy (empty: off; Tab also switches)",
+            ),
+        ];
         OPTIONS
     }
     fn enable(&mut self, cfg: &crate::config::Config) {
         register_classes();
+        reparent::register_classes();
+        reparent::install_panic_restore();
         self.reconfigure(cfg);
     }
-    /// Keeps the open copies: only the defaults for new ones change.
+    /// Keeps the open crops: only the defaults for new ones (and the second hotkey) change.
     fn reconfigure(&mut self, cfg: &crate::config::Config) {
         let opacity = cfg
             .usize("crop_and_lock.opacity", 100)
             .clamp(MIN_OPACITY as usize, 100);
         DEFAULT_OPACITY.store(opacity as u8, Ordering::Relaxed);
         *HOTKEY.lock().unwrap() = cfg.str("crop_and_lock.hotkey", "Win+Alt+T");
+        reparent::set_hotkey(&cfg.str("crop_and_lock.reparent_hotkey", reparent::DEFAULT_HOTKEY));
     }
     fn disable(&mut self) {
         close_selector();
@@ -134,6 +152,9 @@ impl Module for CropAndLock {
                 let _ = DestroyWindow(HWND(hwnd as *mut _));
             }
         }
+        // Every real window goes back where it was before the module lets go.
+        reparent::close_all();
+        reparent::set_hotkey("");
     }
     fn activate(&mut self) {
         // A click-through copy cannot be clicked: the hotkey is the way back.
@@ -150,11 +171,7 @@ impl Module for CropAndLock {
             );
             return;
         }
-        if SELECTOR.load(Ordering::Relaxed).is_null() {
-            open_selector();
-        } else {
-            close_selector();
-        }
+        toggle_selector(false);
     }
     fn in_tray(&self) -> bool {
         true
@@ -188,20 +205,51 @@ static CROPS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 /// Skips the desktop, the taskbar, minimized windows and our own windows.
 fn croppable(hwnd: HWND) -> bool {
-    if hwnd.is_invalid() || unsafe { IsIconic(hwnd).as_bool() } {
+    if hwnd.is_invalid() || unsafe { IsIconic(hwnd).as_bool() } || is_own(hwnd) {
         return false;
     }
+    !["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&class_of(hwnd).as_str())
+}
+
+/// Whether a window belongs to RustToys itself.
+fn is_own(hwnd: HWND) -> bool {
+    let mut pid = 0;
     unsafe {
-        let mut pid = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == GetCurrentProcessId() {
-            return false;
-        }
-        let mut buf = [0u16; 64];
-        let n = GetClassNameW(hwnd, &mut buf) as usize;
-        let class = String::from_utf16_lossy(&buf[..n]);
-        !["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"].contains(&class.as_str())
+        pid == GetCurrentProcessId()
     }
+}
+
+fn class_of(hwnd: HWND) -> String {
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// The effective DPI of the monitor showing most of `r` (the window being cropped may be
+/// DPI-unaware, and then `GetDpiForWindow` says 96 whatever the monitor).
+fn dpi_at(r: RECT) -> u32 {
+    let (mut x, mut y) = (96, 96);
+    unsafe {
+        let monitor = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    }
+    x.max(y).max(96)
+}
+
+/// The title of a crop window: the original's, marked as cropped. Null-terminated.
+fn crop_title(target: HWND) -> Vec<u16> {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetWindowTextW(target, &mut buf) } as usize;
+    let title = String::from_utf16_lossy(&buf[..n]);
+    let title = if title.is_empty() {
+        "Cropped window".to_string()
+    } else {
+        format!("{title} (cropped)")
+    };
+    let mut wide_title = utf16(&title);
+    wide_title.push(0);
+    wide_title
 }
 
 /// The visible frame of a window (without the invisible resize borders), on screen.
@@ -253,18 +301,39 @@ struct Selector {
     font: HFONT,
     dpi: u32,
     activated: bool,
+    /// Move the real window into the crop instead of showing a copy (`Tab` switches).
+    reparent: bool,
 }
 
 static SELECTOR: AtomicPtr<Selector> = AtomicPtr::new(std::ptr::null_mut());
 
-fn open_selector() {
+/// Opens the selector (`reparent`: for the real window), or closes it if it is open.
+fn toggle_selector(reparent: bool) {
+    if SELECTOR.load(Ordering::Relaxed).is_null() {
+        open_selector(reparent);
+    } else {
+        close_selector();
+    }
+}
+
+fn open_selector(reparent: bool) {
     let target = unsafe { GetForegroundWindow() };
+    if !target.is_invalid() && is_own(target) {
+        crate::notify("Crop And Lock", "RustToys' own windows cannot be cropped.");
+        return;
+    }
     if !croppable(target) {
         crate::notify(
             "Crop And Lock",
             "Click the window to crop first, then press the hotkey.",
         );
         return;
+    }
+    if reparent {
+        if let Some(why) = reparent::refusal(target) {
+            crate::notify("Crop And Lock: real window", why);
+            return;
+        }
     }
     let Some(frame) = frame_of(target) else { return };
     let Some(shot) = ScreenShot::take(frame) else {
@@ -281,6 +350,7 @@ fn open_selector() {
             font: HFONT::default(),
             dpi: 96,
             activated: false,
+            reparent,
         }));
         SELECTOR.store(sel, Ordering::Relaxed);
         let s = &mut *sel;
@@ -343,8 +413,16 @@ impl Selector {
         })
     }
 
+    fn hint(&self) -> &'static str {
+        if self.reparent {
+            "Drag over the part of the real window to use  ·  Tab: live copy instead  ·  Esc to cancel"
+        } else {
+            "Drag over the part to keep  ·  Tab: use the real window  ·  Esc to cancel"
+        }
+    }
+
     fn hint_rect(&self, dc: HDC) -> RECT {
-        let tw = text_width(dc, self.font, HINT);
+        let tw = text_width(dc, self.font, self.hint());
         let (w, h) = (tw + self.s(28), self.s(34));
         let x = (self.shot.width - w) / 2;
         let y = self.s(16);
@@ -433,7 +511,7 @@ impl Selector {
                     let hint = shift(self.hint_rect(mem));
                     let t = theme();
                     round_rect(mem, hint, self.s(8), t.bg, Some(t.border));
-                    draw_text(mem, self.font, t.text, HINT, hint, DT_CENTER | DT_VCENTER);
+                    draw_text(mem, self.font, t.text, self.hint(), hint, DT_CENTER | DT_VCENTER);
                 }
             }
             let _ = BitBlt(dc, clip.left, clip.top, cw, ch, Some(mem), 0, 0, SRCCOPY);
@@ -469,12 +547,28 @@ impl Selector {
                 right: self.frame.left + sel.right,
                 bottom: self.frame.top + sel.bottom,
             };
-            open_crop(self.target, screen);
+            if self.reparent {
+                reparent::open(self.target, screen);
+            } else {
+                open_crop(self.target, screen);
+            }
+        }
+    }
+
+    /// `Tab`: live copy <-> real window. A window that cannot be moved stays a copy.
+    fn switch_mode(&mut self) {
+        if !self.reparent {
+            if let Some(why) = reparent::refusal(self.target) {
+                crate::notify("Crop And Lock: real window", why);
+                return;
+            }
+        }
+        self.reparent = !self.reparent;
+        unsafe {
+            let _ = InvalidateRect(Some(self.hwnd), None, false);
         }
     }
 }
-
-const HINT: &str = "Drag over the part to keep  ·  Esc to cancel";
 
 unsafe extern "system" fn select_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let Some(s) = SELECTOR.load(Ordering::Relaxed).as_mut() else {
@@ -511,6 +605,7 @@ unsafe extern "system" fn select_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_RBUTTONUP => close_selector(),
         WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => close_selector(),
+        WM_KEYDOWN if wp.0 as u16 == VK_TAB.0 && s.anchor.is_none() => s.switch_mode(),
         WM_ACTIVATE if wp.0 & 0xFFFF != 0 => s.activated = true,
         // Clicked into another window; a crop window we just opened does not count.
         WM_ACTIVATE if s.activated && s.anchor.is_none() => close_selector(),
@@ -643,17 +738,7 @@ fn open_crop(target: HWND, screen: RECT) {
             right: screen.right - wr.left,
             bottom: screen.bottom - wr.top,
         };
-        let mut buf = [0u16; 256];
-        let n = GetWindowTextW(target, &mut buf) as usize;
-        let title = String::from_utf16_lossy(&buf[..n]);
-        let title = if title.is_empty() {
-            "Cropped window".to_string()
-        } else {
-            format!("{title} (cropped)")
-        };
-        let mut wide_title = utf16(&title);
-        wide_title.push(0);
-
+        let wide_title = crop_title(target);
         let crop = Box::into_raw(Box::new(Crop {
             target,
             thumb: 0,
@@ -661,7 +746,7 @@ fn open_crop(target: HWND, screen: RECT) {
             opacity: 100,
             click_through: false,
         }));
-        let dpi = GetDpiForWindow(target).max(96);
+        let dpi = dpi_at(screen);
         let mut outer = screen;
         let _ = AdjustWindowRectExForDpi(&mut outer, CROP_STYLE, false, WS_EX_TOPMOST, dpi);
         // Layered from the start, so opacity changes need no style change.
