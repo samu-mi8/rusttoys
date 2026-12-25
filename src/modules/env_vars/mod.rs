@@ -44,12 +44,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::hosts_editor::{
-    is_elevated, run_elevated_helper, view_start, warn_color, TextField, Tone, CANCELLED, LAUNCH_FAILED,
+    run_elevated_helper, view_start, warn_color, TextField, Tone, CANCELLED, LAUNCH_FAILED,
 };
 use super::Module;
 use crate::config::Config;
 use crate::ui::{draw_text, fill, font, round_rect, text_width};
-use crate::util::{app_icon, clipboard_text, scale};
+use crate::util::{app_icon, clipboard_text, is_elevated, scale};
 use model::{Change, Kind, Scope, Var};
 use store::Snapshot;
 

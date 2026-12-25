@@ -1,12 +1,14 @@
 //! Small helpers shared by every module.
 
-use windows::Win32::Foundation::{COLORREF, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{CloseHandle, COLORREF, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 /// Null-terminated UTF-16 copy of `s`, for passing to Win32.
 pub fn wide(s: &str) -> Vec<u16> {
@@ -26,6 +28,28 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
 /// Scale a 96-DPI length to `dpi`.
 pub fn scale(v: i32, dpi: u32) -> i32 {
     (v as i64 * dpi as i64 / 96) as i32
+}
+
+/// Whether this process runs elevated (as administrator, past UAC).
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut _ as *mut _),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
 }
 
 pub fn set_clipboard_text(owner: HWND, text: &str) -> bool {
