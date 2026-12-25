@@ -50,6 +50,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 mod reparent;
 
+/// Default of `crop_and_lock.reparent_hotkey` (the Shortcut Guide shows it too).
+pub use reparent::DEFAULT_HOTKEY as DEFAULT_REPARENT_HOTKEY;
+
 use super::Module;
 use crate::tray::{show_menu, MenuEntry};
 use crate::ui::{apply_window_theme, dim, draw_text, fill, font, round_rect, text_width, theme, ScreenShot};

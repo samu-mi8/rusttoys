@@ -40,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
+use super::quick_accent::Activation;
 use super::Module;
 use crate::config::Config;
 use crate::keys::{self, HookThread, KeyEvent, VK_LWIN, VK_RWIN};
@@ -89,6 +90,21 @@ pub struct ShortcutGuide {
 struct Hints {
     snippet_prefix: String,
     zone_move_hotkeys: bool,
+    /// `quick_accent.activation`: which key opens the accent strip.
+    accent_activation: Activation,
+    /// `crop_and_lock.reparent_hotkey` (empty: off).
+    reparent_hotkey: String,
+}
+
+impl Default for Hints {
+    fn default() -> Self {
+        Self {
+            snippet_prefix: ";".into(),
+            zone_move_hotkeys: true,
+            accent_activation: Activation::Space,
+            reparent_hotkey: crate::modules::crop_and_lock::DEFAULT_REPARENT_HOTKEY.into(),
+        }
+    }
 }
 
 static HINTS: Mutex<Option<Hints>> = Mutex::new(None);
@@ -130,6 +146,11 @@ impl Module for ShortcutGuide {
         *HINTS.lock().unwrap() = Some(Hints {
             snippet_prefix: cfg.str("text_snippets.prefix", ";"),
             zone_move_hotkeys: cfg.bool("window_layouts.move_hotkeys", true),
+            accent_activation: Activation::parse(&cfg.str("quick_accent.activation", "space")),
+            reparent_hotkey: cfg.str(
+                "crop_and_lock.reparent_hotkey",
+                crate::modules::crop_and_lock::DEFAULT_REPARENT_HOTKEY,
+            ),
         });
         create_overlay();
         self.hook = HookThread::start(on_key, move || setup(delay), teardown);
@@ -503,10 +524,30 @@ fn sections(modules: &[ModuleInfo], hints: &Hints) -> Vec<Section> {
     };
     for m in modules {
         match m.id {
-            "quick_accent" => rows.push(hint(
+            "quick_accent" => {
+                let mut keys = vec![word("hold a letter")];
+                let a = hints.accent_activation;
+                if a.space() {
+                    keys.push(Key::Cap("Space".into()));
+                }
+                if a.space() && a.arrows() {
+                    keys.push(word("or"));
+                }
+                if a.arrows() {
+                    keys.push(Key::Cap("← →".into()));
+                }
+                rows.push(hint(m, "Accented letters", keys));
+            }
+            "crop_and_lock" if !hints.reparent_hotkey.trim().is_empty() => {
+                rows.push(hint(m, "Crop the real window", caps(&hints.reparent_hotkey)));
+            }
+            "launcher" => rows.push(hint(
                 m,
-                "Accented letters",
-                vec![word("hold a letter"), Key::Cap("Space".into())],
+                "Launcher: files, web, run, windows",
+                ["/", "?", ">", "<"]
+                    .iter()
+                    .map(|p| Key::Cap(p.to_string()))
+                    .collect(),
             )),
             "text_snippets" => rows.push(hint(
                 m,
@@ -1310,6 +1351,7 @@ mod tests {
         let hints = Hints {
             snippet_prefix: "//".into(),
             zone_move_hotkeys: false,
+            ..Hints::default()
         };
         let modules = [
             info("launcher", Some("Ctrl+Alt+K"), true),
@@ -1327,6 +1369,7 @@ mod tests {
                 "launcher",
                 "color_picker (not active)",
                 "window_layouts",
+                "Launcher: files, web, run, windows",
                 "Expand a snippet",
                 "Snap into a zone",
                 "Span zones"
@@ -1334,18 +1377,53 @@ mod tests {
         );
         assert_eq!(s[0].rows[0].keys, caps("Ctrl+Alt+K"), "the configured hotkey");
         assert!(s[0].rows[1].warn);
-        assert_eq!(s[0].rows[3].keys[1], Key::Cap("//abbreviation".into()));
+        assert_eq!(s[0].rows[3].keys.len(), 4, "one keycap per prefix");
+        assert_eq!(s[0].rows[4].keys[1], Key::Cap("//abbreviation".into()));
         assert_eq!(s.len(), 1 + WINDOWS.len());
 
         let with_move = Hints {
             zone_move_hotkeys: true,
-            ..hints
+            ..hints.clone()
         };
-        assert_eq!(sections(&modules, &with_move)[0].rows.len(), 7);
+        assert_eq!(sections(&modules, &with_move)[0].rows.len(), 8);
         assert_eq!(
             sections(&[], &with_move)[0].title,
             "Windows",
             "no RustToys card without rows"
+        );
+    }
+
+    #[test]
+    fn hints_follow_the_other_modules_options() {
+        let cap = |s: &str| Key::Cap(s.into());
+        let accent = |activation| {
+            let hints = Hints {
+                accent_activation: activation,
+                ..Hints::default()
+            };
+            sections(&[info("quick_accent", None, true)], &hints)[0].rows[0]
+                .keys
+                .clone()
+        };
+        assert_eq!(accent(Activation::Space)[1..], [cap("Space")]);
+        assert_eq!(accent(Activation::LeftRight)[1..], [cap("← →")]);
+        assert_eq!(
+            accent(Activation::Both)[1..],
+            [cap("Space"), word("or"), cap("← →")]
+        );
+
+        let crop = [info("crop_and_lock", Some("Win+Alt+T"), true)];
+        let rows = &sections(&crop, &Hints::default())[0].rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].keys, caps("Win+Alt+Shift+T"));
+        let off = Hints {
+            reparent_hotkey: String::new(),
+            ..Hints::default()
+        };
+        assert_eq!(
+            sections(&crop, &off)[0].rows.len(),
+            1,
+            "no row when the hotkey is off"
         );
     }
 
@@ -1404,10 +1482,7 @@ mod tests {
     #[test]
     fn the_real_guide_fits_a_small_laptop_screen() {
         // 1366x768 at 100%: about 1250 x 600 px for the cards, four columns of 280 px.
-        let hints = Hints {
-            snippet_prefix: ";".into(),
-            zone_move_hotkeys: true,
-        };
+        let hints = Hints::default();
         let modules: Vec<ModuleInfo> = (0..18).map(|_| info("m", Some("Win+Shift+X"), true)).collect();
         let rows: Vec<usize> = sections(&modules, &hints).iter().map(|s| s.rows.len()).collect();
         let m = Metrics {

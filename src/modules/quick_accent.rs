@@ -134,7 +134,7 @@ fn choices(key: char, upper: bool, order: &str) -> Vec<char> {
 
 /// What opens the strip while a letter is held (`quick_accent.activation`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum Activation {
+pub(crate) enum Activation {
     /// `Space` opens and moves; the arrows only move an open strip.
     #[default]
     Space,
@@ -145,7 +145,7 @@ enum Activation {
 }
 
 impl Activation {
-    fn parse(s: &str) -> Self {
+    pub(crate) fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "left_right" | "arrows" => Self::LeftRight,
             "both" => Self::Both,
@@ -153,11 +153,11 @@ impl Activation {
         }
     }
 
-    fn space(self) -> bool {
+    pub(crate) fn space(self) -> bool {
         self != Self::LeftRight
     }
 
-    fn arrows(self) -> bool {
+    pub(crate) fn arrows(self) -> bool {
         self != Self::Space
     }
 }
