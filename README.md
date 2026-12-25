@@ -37,7 +37,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), per app or to a text, rules in `config.ini` |
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Power Menu** | `Win+Ctrl+Alt+P` | Lock, sleep, hibernate, sign out, restart, shut down or turn the screen off, from the keyboard |
-| **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset size, metadata kept |
+| **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset or custom size and another format, metadata and GIF animation kept |
 | **Hosts File Editor** | — | Lists the entries of the `hosts` file: switch them on and off, add, edit, delete; asks for admin rights only to save (from the tray) |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
@@ -370,18 +370,34 @@ administrator. Selecting several items in Explorer gathers them in one window.
 
 While enabled, the module adds "Resize pictures" to the context menu of every file
 Windows considers an image (per-user, no admin rights; on Windows 11 under "Show more
-options"). Selecting several pictures gathers them in one window, where you pick a preset:
+options"). Selecting several pictures gathers them in one window, where you pick a size:
 
 - **Small** 854×480, **Medium** 1366×768, **Large** 1920×1080, **Phone** 320×568, **Half** 50%.
   Presets are editable in `config.ini`.
-- Pictures keep their aspect ratio and their orientation (a portrait photo fits 768×1366 for
-  "Medium"); smaller pictures are not enlarged unless you ask.
-- The copy goes next to the original as `photo (Medium).jpg`, or replaces the original.
+- **Custom**: type a width, a height or both, or a percent (typing in one clears the
+  other). With one side only, the other follows the aspect ratio; with both, the picture
+  fits inside that box as typed (unlike presets, a custom box does not turn for portrait
+  pictures). Digits typed anywhere in the window go to the custom width; `Tab` moves
+  between the fields. Copies are named after the size: `photo (800x600).jpg`,
+  `photo (800w).jpg`, `photo (600h).jpg`, `photo (50%).jpg`.
+- Pictures keep their aspect ratio and presets their orientation (a portrait photo fits
+  768×1366 for "Medium"); smaller pictures are not enlarged unless you ask. A percent is
+  applied as typed (above 100% enlarges).
+- **Format**: *Same* (the original's), *JPEG*, *PNG*, *BMP*, and *WebP* when a WebP encoder
+  is installed (Windows ships a WebP decoder, not always an encoder: the window lists WebP
+  only if WIC enumerates one). JPEG uses `jpeg_quality` (1-100, default 90), also passed to
+  a WebP encoder. Transparent areas become white in formats without transparency.
+- The copy goes next to the original as `photo (Medium).jpg`, or replaces the original when
+  it keeps the original's format (a converted copy is always a new file).
 
 Resizing uses WIC (the Windows Imaging Component) on a worker thread, with high-quality
-cubic scaling. JPEG, PNG, BMP, GIF and TIFF keep their format and metadata (EXIF,
-orientation, colour profile); formats Windows can read but not write (HEIC, WebP, RAW…)
-become JPEG. Animated GIFs and multi-page TIFFs keep their first frame only.
+cubic scaling. With *Same*, JPEG, PNG, BMP, GIF and TIFF (and WebP with an encoder) keep
+their format and metadata (EXIF, orientation, colour profile); formats Windows can read but
+not write (HEIC, RAW…) become JPEG. **Animated GIFs** that stay GIFs keep every frame, the
+frame delays and the loop count: frames are first composed on the full picture (offsets,
+transparency, disposal), then each one is scaled the same way and written as a full frame
+with a palette of its own. Animated GIFs converted to another format, and multi-page TIFFs,
+keep their first frame only.
 
 ### Power Menu details
 
@@ -576,6 +592,8 @@ step = 0.5
 
 [image_resizer]
 presets = Small 854x480; Medium 1366x768; Large 1920x1080; Phone 320x568; Half 50%
+; 1-100, for JPEG (and WebP) copies
+jpeg_quality = 90
 
 [power_menu]
 enabled = true
@@ -642,7 +660,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 
 - [ ] Clipboard History: pinned entries, images, optional encrypted persistence across
       restarts, per-app exclusions.
-- [ ] Image Resizer: custom size and format conversion in the window, all frames of
+- [x] Image Resizer: custom size and format conversion in the window, all frames of
       animated GIFs, JPEG quality setting.
 - [ ] Launcher: currency conversion, files through the Windows Search index.
 - [x] Color Picker: history of picked colours, HSL and other formats.
