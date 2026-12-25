@@ -229,6 +229,22 @@ per character after it (a line break, an accented letter or an emoji with a skin
 count as one), so `b = <b>{cursor}</b>` leaves you typing between the tags. Editors that
 indent new lines by themselves may land it a few characters off.
 
+**Per-app snippets** go in a section named after the app's executable; they expand only
+there, and in that app they win over a general snippet with the same abbreviation:
+
+```ini
+[text_snippets.code.exe]
+log = console.log({cursor})
+sig = // Samuele
+```
+
+The section flattens to keys like `code.exe.log` inside `[text_snippets]`, which is an
+equivalent way to write it (and the form the Settings window writes back when it saves the
+file). A key names an app when it contains `.exe.`, so ordinary abbreviations with dots
+(`e.g`) stay general. With per-app snippets the hook thread keeps the name of the
+foreground app in memory, refreshed by a WinEvent hook when another window comes to the
+front (the same helper the Keyboard Manager uses): typing never queries processes.
+
 To recognise abbreviations the module keeps the last 40 characters typed, **in memory
 only**, and forgets them on `Enter`, `Tab`, arrow keys, shortcuts and when another window
 comes to the front. It is off by default; its keyboard hook runs only while it is on and
@@ -636,7 +652,8 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] Keyboard Manager: an editor for the rules in the Settings window.
 - [ ] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
-- [ ] Text Snippets: per-app snippets, an editor in the Settings window.
+- [x] Text Snippets: per-app snippets.
+- [ ] Text Snippets: an editor in the Settings window.
 - [ ] Quick Accent: a configurable activation key.
 - [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
 - [ ] Window Layouts: a graphical zone editor, restoring a window's size when it is dragged

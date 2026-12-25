@@ -6,7 +6,16 @@
 //! mail = name@example.com
 //! sig = Best regards,\nSamuele
 //! today = {date}
+//!
+//! [text_snippets.code.exe]
+//! log = console.log({cursor})
 //! ```
+//!
+//! The second section holds snippets that expand only in `code.exe`; it flattens to keys
+//! like `text_snippets.code.exe.log`, which is also how it can be written inside
+//! `[text_snippets]` (`code.exe.log = ...`). In that app they win over a general snippet
+//! with the same abbreviation. The foreground app is cached by `keys::watch_foreground`,
+//! only when such snippets exist.
 //!
 //! Typing `;mail` replaces it with the address. In a text, `\n` is a new line, `\t` a tab,
 //! `{date}` and `{time}` today's date and the time in the user's format, `{clipboard}`
@@ -34,27 +43,60 @@ const MEMORY: usize = 40;
 /// Config keys of the section that are settings, not snippets.
 const RESERVED: [&str; 2] = ["enabled", "prefix"];
 
+/// One abbreviation and what it becomes, everywhere or only in one app.
+#[derive(Debug, PartialEq)]
+struct Snippet {
+    /// With the prefix: `;mail`.
+    abbr: String,
+    text: String,
+    /// Normalized executable name (`code.exe`); `None` for every app.
+    app: Option<String>,
+}
+
+/// `code.exe.log` -> (`Some("code.exe")`, `log`); `mail` -> (`None`, `mail`). A key names
+/// an app when it contains `.exe.`: that is what `[text_snippets.code.exe]` + `log = ...`
+/// flattens to, and how the Settings window writes it back.
+fn split_app(key: &str) -> (Option<String>, &str) {
+    // ASCII lowercasing keeps byte offsets (INI keys are lowercase already).
+    match key.to_ascii_lowercase().find(".exe.") {
+        Some(i) if i > 0 => (Some(keys::normalize_app(&key[..i + 4])), &key[i + 5..]),
+        _ => (None, key),
+    }
+}
+
 /// Recognises abbreviations in what is being typed. No Windows calls: easy to test.
 #[derive(Default)]
 struct Expander {
-    /// `(abbreviation, text)`, longest abbreviation first.
-    snippets: Vec<(String, String)>,
+    /// Longest abbreviation first; for the same length, per-app snippets first.
+    snippets: Vec<Snippet>,
     typed: String,
 }
 
 impl Expander {
     fn new(prefix: &str, entries: Vec<(String, String)>) -> Self {
-        let mut snippets: Vec<(String, String)> = entries
-            .into_iter()
-            .filter(|(k, v)| !RESERVED.contains(&k.as_str()) && !k.is_empty() && !v.is_empty())
-            .map(|(k, v)| (format!("{prefix}{k}"), unescape(&v)))
-            .filter(|(k, _)| k.chars().count() <= MEMORY)
+        let mut snippets: Vec<Snippet> = entries
+            .iter()
+            .filter(|(k, v)| !RESERVED.contains(&k.as_str()) && !v.is_empty())
+            .filter_map(|(k, v)| {
+                let (app, abbr) = split_app(k);
+                (!abbr.is_empty()).then(|| Snippet {
+                    abbr: format!("{prefix}{abbr}"),
+                    text: unescape(v),
+                    app,
+                })
+            })
+            .filter(|s| s.abbr.chars().count() <= MEMORY)
             .collect();
-        snippets.sort_by_key(|(k, _)| std::cmp::Reverse(k.chars().count()));
+        snippets.sort_by_key(|s| (std::cmp::Reverse(s.abbr.chars().count()), s.app.is_none()));
         Self {
             snippets,
             typed: String::new(),
         }
+    }
+
+    /// Whether some snippets apply only in some apps.
+    fn per_app(&self) -> bool {
+        self.snippets.iter().any(|s| s.app.is_some())
     }
 
     fn forget(&mut self) {
@@ -65,24 +107,26 @@ impl Expander {
         self.typed.pop();
     }
 
-    /// Records a typed character. When it completes an abbreviation, returns how many
-    /// characters already on screen to erase (the abbreviation minus this last character,
-    /// which is never typed) and the text to type instead.
-    fn typed(&mut self, c: char) -> Option<(usize, String)> {
+    /// Records a character typed in `app` (the foreground executable, normalized). When it
+    /// completes an abbreviation, returns how many characters already on screen to erase
+    /// (the abbreviation minus this last character, which is never typed) and the text to
+    /// type instead.
+    fn typed(&mut self, c: char, app: &str) -> Option<(usize, String)> {
         self.typed.push(c);
         let n = self.typed.chars().count();
         if n > MEMORY {
             let cut = self.typed.char_indices().nth(n - MEMORY).map_or(0, |(i, _)| i);
             self.typed.drain(..cut);
         }
-        let (abbr, text) = self.snippets.iter().find(|(abbr, _)| {
-            self.typed.strip_suffix(abbr.as_str()).is_some_and(|before| {
-                // Only at the start of a word: "x;mail" does not expand.
-                !before.chars().last().is_some_and(char::is_alphanumeric)
-            })
+        let snippet = self.snippets.iter().find(|s| {
+            s.app.as_deref().is_none_or(|a| a == app)
+                && self.typed.strip_suffix(s.abbr.as_str()).is_some_and(|before| {
+                    // Only at the start of a word: "x;mail" does not expand.
+                    !before.chars().last().is_some_and(char::is_alphanumeric)
+                })
         })?;
-        let erase = abbr.chars().count() - 1;
-        let text = text.clone();
+        let erase = snippet.abbr.chars().count() - 1;
+        let text = snippet.text.clone();
         self.forget();
         Some((erase, text))
     }
@@ -232,6 +276,8 @@ fn type_snippet(erase: usize, text: &str) {
 
 struct State {
     expander: Expander,
+    /// Some snippets depend on the foreground app (cached by `keys::watch_foreground`).
+    per_app: bool,
     /// The window being typed into; another one means a new context.
     window: isize,
 }
@@ -276,10 +322,23 @@ impl Module for TextSnippets {
         if expander.snippets.is_empty() {
             return;
         }
+        let per_app = expander.per_app();
         self.hook = HookThread::start(
             on_key,
-            move || *STATE.lock().unwrap() = Some(State { expander, window: 0 }),
-            || *STATE.lock().unwrap() = None,
+            move || {
+                if per_app {
+                    keys::watch_foreground();
+                }
+                *STATE.lock().unwrap() = Some(State {
+                    expander,
+                    per_app,
+                    window: 0,
+                })
+            },
+            || {
+                keys::unwatch_foreground();
+                *STATE.lock().unwrap() = None
+            },
         );
     }
     fn disable(&mut self) {
@@ -368,10 +427,18 @@ fn on_key(e: KeyEvent) -> bool {
         return false;
     }
     let last = typed.pop();
-    for c in typed {
-        s.expander.typed(c);
-    }
-    let Some((erase, text)) = last.and_then(|c| s.expander.typed(c)) else {
+    let mut feed = |app: &str| {
+        for &c in &typed {
+            s.expander.typed(c, app);
+        }
+        last.and_then(|c| s.expander.typed(c, app))
+    };
+    let found = if s.per_app {
+        keys::with_foreground_exe(feed)
+    } else {
+        feed("")
+    };
+    let Some((erase, text)) = found else {
         return false;
     };
     if text.contains("{clipboard}") {
@@ -400,7 +467,48 @@ mod tests {
     }
 
     fn type_str(x: &mut Expander, s: &str) -> Option<(usize, String)> {
-        s.chars().map(|c| x.typed(c)).last().flatten()
+        type_in(x, s, "")
+    }
+
+    fn type_in(x: &mut Expander, s: &str, app: &str) -> Option<(usize, String)> {
+        s.chars().map(|c| x.typed(c, app)).last().flatten()
+    }
+
+    #[test]
+    fn keys_with_exe_name_an_app() {
+        assert_eq!(split_app("code.exe.log"), (Some("code.exe".into()), "log"));
+        assert_eq!(split_app("Code.EXE.x.y"), (Some("code.exe".into()), "x.y"));
+        assert_eq!(split_app("e.g"), (None, "e.g"));
+        assert_eq!(split_app("mail"), (None, "mail"));
+        assert_eq!(split_app(".exe.x"), (None, ".exe.x"));
+        assert_eq!(split_app("code.exe."), (Some("code.exe".into()), ""));
+    }
+
+    #[test]
+    fn per_app_snippets() {
+        let mut x = Expander::new(
+            ";",
+            vec![
+                ("sig".into(), "Regards".into()),
+                ("code.exe.sig".into(), "// signed".into()),
+                ("code.exe.log".into(), "console.log({cursor})".into()),
+                ("outlook.exe.".into(), "no abbreviation".into()),
+            ],
+        );
+        assert!(x.per_app());
+        assert_eq!(x.snippets.len(), 3, "an app without abbreviation is ignored");
+        assert_eq!(type_in(&mut x, ";sig", "code.exe"), Some((3, "// signed".into())));
+        assert_eq!(
+            type_in(&mut x, ";sig", "notepad.exe"),
+            Some((3, "Regards".into()))
+        );
+        assert_eq!(type_in(&mut x, ";log", "notepad.exe"), None, "only in its app");
+        x.forget();
+        assert_eq!(
+            type_in(&mut x, ";log", "code.exe"),
+            Some((3, "console.log({cursor})".into()))
+        );
+        assert!(!expander().per_app());
     }
 
     #[test]
@@ -414,7 +522,7 @@ mod tests {
         x.forget();
         assert_eq!(type_str(&mut x, ";sig"), Some((3, "Bye,\nme".into())));
         assert!(
-            x.snippets.iter().all(|(k, _)| k != ";enabled"),
+            x.snippets.iter().all(|s| s.abbr != ";enabled"),
             "settings are not snippets"
         );
     }
