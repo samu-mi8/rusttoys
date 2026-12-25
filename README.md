@@ -30,7 +30,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Text Snippets** | — | Type an abbreviation (`;mail`) and it becomes a longer text, in any app *(off by default)* |
 | **Quick Accent** | — | Hold a letter and tap `Space` to pick `è é ê ë…`, or a symbol key for `– « € …` *(off by default)* |
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
-| **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue) |
+| **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue), optionally with a spotlight on the cursor |
 | **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
 | **Zoom** | `Win+Shift+Z` | Magnifies the screen around the cursor for presentations; wheel or `+`/`-` change the level |
 | **Workspaces** | `Win+Ctrl+Alt+W` | Saves the open app windows and where they are under a name; restoring moves them back and starts the missing apps |
@@ -467,6 +467,22 @@ While on, a low-level mouse hook draws a circle under every click that follows t
 while the button is held and fades out on release. The hook exists only while
 highlighting is on. Radius, colours and opacity are set in the Settings window (or
 `config.ini`).
+
+`mouse_highlighter.spotlight` adds a spotlight that stays on the cursor the whole time
+highlighting is on (click circles still show on top of it):
+
+- `ring`: a soft halo in the left-click colour around the cursor. It is a small
+  click-through layered window whose picture is drawn once per monitor scale; following
+  the mouse only moves it.
+- `dim`: the desktop is darkened except a circle around the cursor, like Find My Mouse but
+  persistent. One click-through layered window covers the virtual screen (about 4 bytes
+  per desktop pixel while on); each move redraws and hands to the compositor only the
+  squares around the old and the new hole.
+
+Moves reported by the hook are coalesced into a single posted message, so a burst of
+events costs one redraw; there is no timer, and nothing runs while the mouse is still.
+`spotlight_radius` (pixels at 100%) and `spotlight_opacity` (percent: the halo, or how dark
+the screen gets) tune it.
 
 ### File Locksmith details
 
@@ -912,6 +928,12 @@ left_color = #FFD60A
 right_color = #3BA0FF
 ; percent
 opacity = 60
+; off, ring or dim: a spotlight on the cursor while highlighting is on
+spotlight = off
+; pixels at 100% scaling (20-400)
+spotlight_radius = 80
+; percent (10-90): the ring, or how dark the screen gets
+spotlight_opacity = 45
 
 [screen_ruler]
 ; 0-255, how different a colour must be to count as an edge
@@ -1033,7 +1055,8 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [ ] Launcher: currency conversion, files through the Windows Search index.
 - [x] Color Picker: history of picked colours, HSL and other formats.
 - [x] Text Extractor: choose the OCR language, keep line breaks or join lines.
-- [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
+- [x] Mouse Highlighter: optional always-on spotlight around the cursor (a ring, or the
+      screen dimmed around it).
 - [x] Keyboard Manager: rules that apply only in some apps, remapping a key to a text.
 - [ ] Keyboard Manager: an editor for the rules in the Settings window.
 - [x] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
