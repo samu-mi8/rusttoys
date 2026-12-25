@@ -1,10 +1,14 @@
 //! Color Picker: the hotkey shows a magnifier that follows the cursor; a click copies
-//! the colour under it (HEX by default) to the clipboard.
+//! the colour under it (HEX by default, or RGB, HSL, HSV, CSS) to the clipboard.
 //!
 //! Low-level mouse and keyboard hooks exist only while picking, so the click and Esc
 //! never reach the window underneath. Arrow keys nudge the cursor by one pixel.
+//!
+//! The last colours picked are kept in memory (forgotten when the module is switched
+//! off) and shown as a strip of swatches: `Tab` walks through them, digits copy one.
 
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::Mutex;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -19,19 +23,21 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
+    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, KillTimer,
     RegisterClassExW, SetCursorPos, SetLayeredWindowAttributes, SetTimer, SetWindowPos, SetWindowsHookExW,
     UnhookWindowsHookEx, HHOOK, HWND_TOPMOST, KBDLLHOOKSTRUCT, LWA_ALPHA, MSLLHOOKSTRUCT, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use super::Module;
 use crate::config::Config;
+use crate::ui::text_width;
 use crate::util::{rgb, scale, set_clipboard_text, utf16};
 
 const CLASS: PCWSTR = w!("RustToysColorPicker");
@@ -41,6 +47,10 @@ const ZOOM: i32 = 12;
 const PAD: i32 = 8;
 const INFO_H: i32 = 48;
 const OFFSET: i32 = 24;
+/// Extra height for the history strip, when there is one.
+const HISTORY_H: i32 = 14;
+/// How many picked colours are remembered.
+const HISTORY_MAX: usize = 10;
 
 #[derive(PartialEq)]
 enum Phase {
@@ -53,6 +63,53 @@ enum Phase {
     Copied,
 }
 
+/// How a colour is copied (`color_picker.format`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Format {
+    /// `#12ABFF`
+    #[default]
+    Hex,
+    /// `18, 171, 255`
+    Rgb,
+    /// `hsl(201, 100%, 54%)`
+    Hsl,
+    /// `hsv(201, 93%, 100%)`
+    Hsv,
+    /// `rgb(18, 171, 255)`
+    Css,
+}
+
+impl Format {
+    fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "rgb" => Self::Rgb,
+            "hsl" => Self::Hsl,
+            "hsv" => Self::Hsv,
+            "css" => Self::Css,
+            _ => Self::Hex,
+        }
+    }
+
+    pub fn apply(self, c: COLORREF) -> String {
+        match self {
+            Self::Hex => format_hex(c),
+            Self::Rgb => {
+                let (r, g, b) = channels(c);
+                format!("{r}, {g}, {b}")
+            }
+            Self::Hsl => {
+                let (h, s, l) = to_hsl(c);
+                format!("hsl({h}, {s}%, {l}%)")
+            }
+            Self::Hsv => {
+                let (h, s, v) = to_hsv(c);
+                format!("hsv({h}, {s}%, {v}%)")
+            }
+            Self::Css => format_rgb(c),
+        }
+    }
+}
+
 struct Picker {
     hwnd: HWND,
     mouse_hook: Option<HHOOK>,
@@ -60,19 +117,42 @@ struct Picker {
     phase: Phase,
     cursor: POINT,
     color: COLORREF,
-    rgb_format: bool,
+    format: Format,
+    /// Colours picked before, newest first (a copy of [`HISTORY`]).
+    history: Vec<COLORREF>,
+    /// The history swatch chosen with `Tab`, shown and copied instead of the live colour.
+    chosen: Option<usize>,
     dpi: u32,
     big: HFONT,
     small: HFONT,
+}
+
+impl Picker {
+    /// The colour the magnifier shows and would copy.
+    fn current(&self) -> COLORREF {
+        self.chosen
+            .and_then(|i| self.history.get(i).copied())
+            .unwrap_or(self.color)
+    }
 }
 
 /// The picker owns itself while active (hooks have no user data); dropped on
 /// WM_NCDESTROY of its magnifier window.
 static PICKER: AtomicPtr<Picker> = AtomicPtr::new(std::ptr::null_mut());
 
+/// Colours picked while the module is on, newest first; in memory only.
+static HISTORY: Mutex<Vec<COLORREF>> = Mutex::new(Vec::new());
+
+/// Puts `c` at the front of `history`, without duplicates, keeping at most `HISTORY_MAX`.
+fn remember(history: &mut Vec<COLORREF>, c: COLORREF) {
+    history.retain(|&h| h != c);
+    history.insert(0, c);
+    history.truncate(HISTORY_MAX);
+}
+
 #[derive(Default)]
 pub struct ColorPicker {
-    rgb_format: bool,
+    format: Format,
 }
 
 impl Module for ColorPicker {
@@ -83,7 +163,7 @@ impl Module for ColorPicker {
         "Color Picker"
     }
     fn description(&self) -> &'static str {
-        "Picks the colour of any pixel and copies it (HEX or RGB)"
+        "Picks the colour of any pixel and copies it (HEX, RGB, HSL, HSV or CSS)"
     }
     fn glyph(&self) -> char {
         '\u{E790}' // Color
@@ -95,7 +175,7 @@ impl Module for ColorPicker {
         cfg.set_default("color_picker.format", "hex");
     }
     fn enable(&mut self, cfg: &Config) {
-        self.rgb_format = cfg.str("color_picker.format", "hex").eq_ignore_ascii_case("rgb");
+        self.format = Format::parse(&cfg.str("color_picker.format", "hex"));
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
             let wc = WNDCLASSEXW {
@@ -110,11 +190,12 @@ impl Module for ColorPicker {
     }
     fn disable(&mut self) {
         finish();
+        *HISTORY.lock().unwrap() = Vec::new();
     }
     /// A second press while picking cancels.
     fn activate(&mut self) {
         if PICKER.load(Ordering::Relaxed).is_null() {
-            start(self.rgb_format);
+            start(self.format);
         } else {
             finish();
         }
@@ -124,7 +205,7 @@ impl Module for ColorPicker {
     }
 }
 
-fn start(rgb_format: bool) {
+fn start(format: Format) {
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let mut cursor = POINT::default();
@@ -136,7 +217,9 @@ fn start(rgb_format: bool) {
             phase: Phase::Picking,
             cursor,
             color: sample(cursor),
-            rgb_format,
+            format,
+            history: HISTORY.lock().unwrap().clone(),
+            chosen: None,
             dpi: 96,
             big: HFONT::default(),
             small: HFONT::default(),
@@ -250,15 +333,61 @@ pub fn format_rgb(c: COLORREF) -> String {
     format!("rgb({r}, {g}, {b})")
 }
 
+/// `(hue in degrees, chroma in [0, 1], max, min)` of a colour, channels in [0, 1].
+fn hue(c: COLORREF) -> (f64, f64, f64, f64) {
+    let (r, g, b) = channels(c);
+    let (r, g, b) = (r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (h, d, max, min)
+}
+
+/// Rounded hue (0-359) and a fraction as a rounded percentage.
+fn degrees_percent(h: f64, a: f64, b: f64) -> (u32, u32, u32) {
+    let h = h.round() as u32 % 360;
+    (h, (a * 100.0).round() as u32, (b * 100.0).round() as u32)
+}
+
+/// `(hue 0-359, saturation %, lightness %)`.
+fn to_hsl(c: COLORREF) -> (u32, u32, u32) {
+    let (h, d, max, min) = hue(c);
+    let l = (max + min) / 2.0;
+    let s = if d == 0.0 {
+        0.0
+    } else {
+        d / (1.0 - (2.0 * l - 1.0).abs())
+    };
+    degrees_percent(h, s, l)
+}
+
+/// `(hue 0-359, saturation %, value %)`.
+fn to_hsv(c: COLORREF) -> (u32, u32, u32) {
+    let (h, d, max, _) = hue(c);
+    let s = if max == 0.0 { 0.0 } else { d / max };
+    degrees_percent(h, s, max)
+}
+
 fn size(p: &Picker) -> (i32, i32) {
     let w = SAMPLE * ZOOM + 2 * PAD;
-    (scale(w, p.dpi), scale(w + INFO_H, p.dpi))
+    let history = if p.history.is_empty() { 0 } else { HISTORY_H };
+    (scale(w, p.dpi), scale(w + INFO_H + history, p.dpi))
 }
 
 /// Updates the sample and moves the magnifier next to `pt`, flipping at screen edges.
 fn move_to(p: &mut Picker, pt: POINT) {
     p.cursor = pt;
     p.color = sample(pt);
+    p.chosen = None;
     unsafe {
         let mut mi = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
@@ -288,19 +417,48 @@ fn move_to(p: &mut Picker, pt: POINT) {
     }
 }
 
+/// Copies the current colour and moves it to the front of the history.
 fn copy(p: &mut Picker) {
-    let text = if p.rgb_format {
-        format_rgb(p.color)
-    } else {
-        format_hex(p.color)
-    };
-    set_clipboard_text(p.hwnd, &text);
+    let c = p.current();
+    set_clipboard_text(p.hwnd, &p.format.apply(c));
+    let mut history = HISTORY.lock().unwrap();
+    remember(&mut history, c);
+    p.history = history.clone();
+    p.chosen = None;
+    p.color = c;
+}
+
+/// The next choice when walking through `n` history swatches with `Tab`: the cursor's
+/// colour (`None`), then each swatch, then the cursor again.
+fn step_choice(chosen: Option<usize>, n: usize, back: bool) -> Option<usize> {
+    let pos = chosen.map_or(0, |i| i + 1);
+    let next = (if back { pos + n } else { pos + 1 }) % (n + 1);
+    next.checked_sub(1)
+}
+
+/// Chooses a history swatch (`None`: back to the colour under the cursor) and repaints.
+fn choose(p: &mut Picker, chosen: Option<usize>) {
+    p.chosen = chosen.filter(|&i| i < p.history.len());
+    paint_now(p);
 }
 
 /// Shows "copied" briefly, then closes.
 fn confirm(p: &mut Picker) {
     p.phase = Phase::Copied;
     unhook(p);
+    // The first pick adds the history strip: make room for it.
+    let (w, h) = size(p);
+    unsafe {
+        let _ = SetWindowPos(
+            p.hwnd,
+            None,
+            0,
+            0,
+            w,
+            h,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
     paint_now(p);
     unsafe {
         SetTimer(Some(p.hwnd), 1, 900, None);
@@ -363,6 +521,20 @@ unsafe extern "system" fn key_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
         v if v == VK_RETURN.0 || v == VK_SPACE.0 => {
             copy(p);
             confirm(p);
+        }
+        // Tab or H: walk through the history (Shift: backwards), then back to the cursor.
+        v if v == VK_TAB.0 || v == 0x48 => {
+            let back = crate::keys::is_down(crate::keys::VK_SHIFT);
+            choose(p, step_choice(p.chosen, p.history.len(), back));
+        }
+        // 1-9 and 0 copy the history swatch with that number.
+        0x30..=0x39 => {
+            let i = (vk as usize + 9 - 0x30) % 10;
+            if i < p.history.len() {
+                p.chosen = Some(i);
+                copy(p);
+                confirm(p);
+            }
         }
         v if v == VK_LEFT.0 => nudge(-1, 0, p),
         v if v == VK_RIGHT.0 => nudge(1, 0, p),
@@ -448,6 +620,7 @@ fn draw(p: &Picker, target: HDC) {
         // Swatch and values.
         let top = s(PAD) + zoom + s(PAD);
         let sw = s(28);
+        let color = p.current();
         fill(
             dc,
             RECT {
@@ -456,24 +629,29 @@ fn draw(p: &Picker, target: HDC) {
                 right: s(PAD) + sw,
                 bottom: top + sw,
             },
-            p.color,
+            color,
         );
         let tl = s(PAD) + sw + s(10);
-        let (line1, line2, color2) = match p.phase {
-            Phase::Copied => (
-                if p.rgb_format {
-                    format_rgb(p.color)
-                } else {
-                    format_hex(p.color)
-                },
-                "Copied!".to_string(),
-                t.accent,
-            ),
-            _ => (format_hex(p.color), format_rgb(p.color), t.subtle),
+        // The copy format first, then HEX (or CSS when the format is HEX).
+        let other = if p.format == Format::Hex {
+            Format::Css
+        } else {
+            Format::Hex
+        };
+        let (line1, line2, color2) = match (&p.phase, p.chosen) {
+            (Phase::Copied, _) => (p.format.apply(color), "Copied!".to_string(), t.accent),
+            (_, Some(i)) => (p.format.apply(color), format!("History {}", (i + 1) % 10), t.accent),
+            _ => (p.format.apply(color), other.apply(color), t.subtle),
+        };
+        // Long formats (HSL, CSS) fall back to the small font to fit.
+        let line1_font = if text_width(dc, p.big, &line1) > w - s(PAD) - tl {
+            p.small
+        } else {
+            p.big
         };
         text(
             dc,
-            p.big,
+            line1_font,
             t.text,
             &line1,
             RECT {
@@ -495,6 +673,44 @@ fn draw(p: &Picker, target: HDC) {
                 bottom: top + s(32),
             },
         );
+
+        // History: one swatch per colour picked, newest on the left; the chosen one
+        // outlined.
+        let strip = top + sw + s(8);
+        let cell = zoom / HISTORY_MAX as i32;
+        for (i, &c) in p.history.iter().enumerate() {
+            let left = s(PAD) + i as i32 * cell;
+            let r = RECT {
+                left,
+                top: strip,
+                right: left + cell - s(2),
+                bottom: strip + s(HISTORY_H - 2),
+            };
+            fill(dc, r, c);
+            if p.chosen == Some(i) {
+                // Light inside, dark outside: visible on any colour.
+                outline(
+                    dc,
+                    RECT {
+                        left: r.left - 2,
+                        top: r.top - 2,
+                        right: r.right + 2,
+                        bottom: r.bottom + 2,
+                    },
+                    rgb(0, 0, 0),
+                );
+                outline(
+                    dc,
+                    RECT {
+                        left: r.left - 1,
+                        top: r.top - 1,
+                        right: r.right + 1,
+                        bottom: r.bottom + 1,
+                    },
+                    rgb(255, 255, 255),
+                );
+            }
+        }
 
         let _ = BitBlt(target, 0, 0, w, h, Some(dc), 0, 0, SRCCOPY);
         SelectObject(dc, old);
@@ -593,5 +809,66 @@ mod tests {
         let c = rgb(0x12, 0xAB, 0xFF);
         assert_eq!(format_hex(c), "#12ABFF");
         assert_eq!(format_rgb(c), "rgb(18, 171, 255)");
+        assert_eq!(Format::Hex.apply(c), "#12ABFF");
+        assert_eq!(Format::Rgb.apply(c), "18, 171, 255");
+        assert_eq!(Format::Css.apply(c), "rgb(18, 171, 255)");
+        assert_eq!(Format::Hsl.apply(c), "hsl(201, 100%, 54%)");
+        assert_eq!(Format::Hsv.apply(c), "hsv(201, 93%, 100%)");
+    }
+
+    #[test]
+    fn parses_formats() {
+        assert_eq!(Format::parse("HSL"), Format::Hsl);
+        assert_eq!(Format::parse(" css "), Format::Css);
+        assert_eq!(Format::parse("rgb"), Format::Rgb);
+        assert_eq!(Format::parse("hsv"), Format::Hsv);
+        assert_eq!(Format::parse("nonsense"), Format::Hex);
+    }
+
+    #[test]
+    fn hsl_and_hsv() {
+        let cases = [
+            ((0, 0, 0), (0, 0, 0), (0, 0, 0)),
+            ((255, 255, 255), (0, 0, 100), (0, 0, 100)),
+            ((128, 128, 128), (0, 0, 50), (0, 0, 50)),
+            ((255, 0, 0), (0, 100, 50), (0, 100, 100)),
+            ((0, 255, 0), (120, 100, 50), (120, 100, 100)),
+            ((0, 0, 255), (240, 100, 50), (240, 100, 100)),
+            ((255, 255, 0), (60, 100, 50), (60, 100, 100)),
+            ((255, 0, 128), (330, 100, 50), (330, 100, 100)),
+            ((128, 64, 64), (0, 33, 38), (0, 50, 50)),
+            ((0x33, 0x66, 0x99), (210, 50, 40), (210, 67, 60)),
+        ];
+        for ((r, g, b), hsl, hsv) in cases {
+            let c = rgb(r, g, b);
+            assert_eq!(to_hsl(c), hsl, "hsl of {r},{g},{b}");
+            assert_eq!(to_hsv(c), hsv, "hsv of {r},{g},{b}");
+        }
+        // A hue that rounds up to 360 is 0.
+        assert_eq!(to_hsl(rgb(255, 0, 1)).0, 0);
+    }
+
+    #[test]
+    fn history_is_newest_first_without_duplicates() {
+        let mut h = Vec::new();
+        for i in 0..12u8 {
+            remember(&mut h, rgb(i, 0, 0));
+        }
+        assert_eq!(h.len(), HISTORY_MAX);
+        assert_eq!(h[0], rgb(11, 0, 0));
+        remember(&mut h, rgb(5, 0, 0));
+        assert_eq!(h[0], rgb(5, 0, 0));
+        assert_eq!(h.iter().filter(|&&c| c == rgb(5, 0, 0)).count(), 1);
+        assert_eq!(h.len(), HISTORY_MAX);
+    }
+
+    #[test]
+    fn tab_walks_the_history_and_back() {
+        assert_eq!(step_choice(None, 3, false), Some(0));
+        assert_eq!(step_choice(Some(0), 3, false), Some(1));
+        assert_eq!(step_choice(Some(2), 3, false), None, "back to the cursor");
+        assert_eq!(step_choice(None, 3, true), Some(2));
+        assert_eq!(step_choice(Some(0), 3, true), None);
+        assert_eq!(step_choice(None, 0, false), None, "no history");
     }
 }

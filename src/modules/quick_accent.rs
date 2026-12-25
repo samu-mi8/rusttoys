@@ -1,8 +1,12 @@
 //! Quick Accent: hold a letter and tap `Space` to pick an accented version of it.
 //!
-//! Hold `e`, tap `Space`: a strip `è é ê ë …` appears next to the text caret. More taps
+//! Hold `e`, tap `Space`: a strip `è é ê ë … €` appears next to the text caret. More taps
 //! of `Space` (or the arrow keys, `Shift+Space` backwards) move the choice; releasing the
 //! letter replaces it with the chosen character. `Esc` keeps the plain letter.
+//!
+//! Punctuation keys offer symbols (`-` gives `– —`, `'` gives `« »`). They are found by
+//! the character they type on the foreground window's layout, not by their position, so
+//! `$` (`Shift+4`) or `?` work on US and Italian keyboards alike.
 //!
 //! The strip only opens when the letter has been held for a moment
 //! (`quick_accent.delay_ms`), so fast typing ("la casa") never triggers it. While the
@@ -23,12 +27,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, PostMessageW, RegisterClassExW,
-    SetWindowPos, ShowWindow, CS_DROPSHADOW, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_APP,
-    WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowThreadProcessId,
+    PostMessageW, RegisterClassExW, SetWindowPos, ShowWindow, CS_DROPSHADOW, HWND_TOPMOST, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use super::clipboard_history::caret_or_cursor;
+use super::text_snippets::key_text;
 use super::Module;
 use crate::config::Config;
 use crate::keys::{self, HookThread, KeyEvent};
@@ -43,37 +49,77 @@ const CELL_W: i32 = 40;
 const CELL_H: i32 = 48;
 const PAD: i32 = 6;
 
-/// The accented versions of a lowercase letter, most common (in Western European
-/// languages) first.
-fn variants(letter: char) -> &'static str {
-    match letter {
-        'a' => "àáâäãåæā",
-        'c' => "çćč",
-        'd' => "ďð",
-        'e' => "èéêëēėęě",
-        'g' => "ğ",
-        'i' => "ìíîïīį",
-        'l' => "łľ",
-        'n' => "ñńň",
-        'o' => "òóôöõøōœ",
-        'r' => "ř",
-        's' => "ßšśş",
-        't' => "ťþ",
-        'u' => "ùúûüūůű",
-        'y' => "ýÿ",
-        'z' => "žźż",
+/// What a key offers: `(accented letters, symbols)`. Letters are listed most common (in
+/// Western European languages) first and reordered by [`language_order`]; symbols always
+/// come after them.
+///
+/// `key` is the lowercase letter of a letter key, or the character a symbol key types
+/// with the current Shift state on the foreground layout (`$` is `Shift+4` on both the
+/// US and the Italian layout, `?` is `Shift+/` on US and `Shift+'` on Italian).
+fn variants(key: char) -> (&'static str, &'static str) {
+    match key {
+        'a' => ("àáâäãåæā", ""),
+        'c' => ("çćč", "©"),
+        'd' => ("ďð", ""),
+        'e' => ("èéêëēėęě", "€"),
+        'g' => ("ğ", ""),
+        'i' => ("ìíîïīį", ""),
+        'l' => ("łľ", ""),
+        'n' => ("ñńň", ""),
+        'o' => ("òóôöõøōœ", "°º"),
+        'r' => ("ř", "®"),
+        's' => ("ßšśş", ""),
+        't' => ("ťþ", "™"),
+        'u' => ("ùúûüūůű", ""),
+        'x' => ("", "×"),
+        'y' => ("ýÿ", ""),
+        'z' => ("žźż", ""),
+        // En dash, em dash, minus sign, non-breaking hyphen.
+        '-' => ("", "–—−\u{2011}"),
+        '\'' | '"' => ("", "«»“”‘’„"),
+        '4' | '$' => ("", "€£¥¢"),
+        '.' => ("", "…·•"),
+        '?' => ("", "¿"),
+        '!' => ("", "¡"),
+        '/' => ("", "÷"),
+        '<' => ("", "≤≥←→"),
+        '>' => ("", "≥≤→←"),
+        '=' => ("", "≠≈±"),
+        _ => ("", ""),
+    }
+}
+
+/// The letters a language uses most, in the order they come first in the strip.
+/// Unknown languages (and `all`) keep the default order.
+fn language_order(lang: &str) -> &'static str {
+    match lang {
+        "it" => "àèéìòùíóú",
+        "fr" => "éèêëàâæçîïôœùûüÿ",
+        "de" => "äöüß",
+        "es" => "áéíóúñü",
+        "pt" => "ãáâàçéêíõóôú",
         _ => "",
     }
 }
 
-/// The choices for a letter key, upper or lower case.
-fn choices(vk: u16, upper: bool) -> Vec<char> {
-    if !(0x41..=0x5A).contains(&vk) {
-        return Vec::new();
-    }
-    let letter = (vk as u8).to_ascii_lowercase() as char;
-    variants(letter)
-        .chars()
+fn is_letter_key(vk: u16) -> bool {
+    (0x41..=0x5A).contains(&vk)
+}
+
+/// Keys whose character is looked up on the keyboard layout: digits and the OEM
+/// punctuation keys (`VK_OEM_1`..`VK_OEM_3`, `VK_OEM_4`..`VK_OEM_8`, `VK_OEM_102`).
+fn is_symbol_key(vk: u16) -> bool {
+    matches!(vk, 0x30..=0x39 | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
+}
+
+/// The choices for a key, upper or lower case, with the letters `order` names first.
+fn choices(key: char, upper: bool, order: &str) -> Vec<char> {
+    let (letters, symbols) = variants(key);
+    let first = order.chars().filter(|&c| letters.contains(c));
+    let rest = letters.chars().filter(|&c| !order.contains(c));
+    first
+        .chain(rest)
+        .chain(symbols.chars())
         .map(|c| match (upper, c) {
             (false, c) => c,
             (true, 'ß') => 'ẞ',
@@ -105,7 +151,12 @@ enum Effect {
 #[derive(Clone, Copy)]
 struct Held {
     vk: u16,
+    /// The letter or symbol the key stands for (see [`variants`]).
+    key: char,
     upper: bool,
+    /// Shift was down when the key went down (`$`, `?`, capitals): it does not make
+    /// `Space` go backwards then.
+    shifted: bool,
     since: u32,
 }
 
@@ -113,6 +164,8 @@ struct Held {
 #[derive(Default)]
 struct Machine {
     delay_ms: u32,
+    /// Letters to put first, from [`language_order`].
+    order: &'static str,
     held: Option<Held>,
     open: bool,
     index: usize,
@@ -136,19 +189,23 @@ impl Machine {
         }
     }
 
-    /// `(swallow, effect)` for one key event.
-    fn step(&mut self, e: KeyEvent, mods: Mods) -> (bool, Effect) {
-        let is_letter = !choices(e.vk, false).is_empty();
+    /// `(swallow, effect)` for one key event. `key` is what a key going down stands for
+    /// (its letter, or the symbol it types), `None` for keys Quick Accent ignores.
+    fn step(&mut self, e: KeyEvent, key: Option<char>, mods: Mods) -> (bool, Effect) {
+        if e.down && self.held.is_some_and(|h| h.vk == e.vk) {
+            return (true, Effect::None); // auto-repeat of the held key
+        }
+        let trigger = key.filter(|&c| variants(c) != ("", ""));
         match (e.vk, e.down) {
-            (vk, true) if is_letter => {
-                if self.held.is_some_and(|h| h.vk == vk) {
-                    return (true, Effect::None); // auto-repeat of the held letter
-                }
+            (vk, true) if trigger.is_some() => {
                 let effect = self.reset();
                 if !mods.command {
                     self.held = Some(Held {
                         vk,
-                        upper: mods.shift != mods.caps,
+                        key: trigger.unwrap(),
+                        // Symbols already are what Shift made of the key.
+                        upper: is_letter_key(vk) && mods.shift != mods.caps,
+                        shifted: mods.shift,
                         since: e.time,
                     });
                 }
@@ -157,7 +214,7 @@ impl Machine {
             (vk, false) if self.held.is_some_and(|h| h.vk == vk) => {
                 let effect = if self.open && !self.cancelled {
                     let held = self.held.unwrap();
-                    let chosen = choices(held.vk, held.upper)[self.index];
+                    let chosen = choices(held.key, held.upper, self.order)[self.index];
                     self.open = false; // the commit hides the strip
                     Effect::Commit(chosen)
                 } else {
@@ -175,9 +232,10 @@ impl Machine {
                 }
                 self.space_down = true;
                 if self.open {
-                    (true, self.advance(if mods.shift { -1 } else { 1 }))
+                    let back = mods.shift && !held.shifted;
+                    (true, self.advance(if back { -1 } else { 1 }))
                 } else {
-                    let list = choices(held.vk, held.upper);
+                    let list = choices(held.key, held.upper, self.order);
                     self.open = true;
                     self.index = 0;
                     self.count = list.len();
@@ -235,7 +293,7 @@ impl Module for QuickAccent {
         "Quick Accent"
     }
     fn description(&self) -> &'static str {
-        "Hold a letter and tap Space to type à é ñ ö ß and other accented letters"
+        "Hold a letter and tap Space to type à é ñ ö ß, or a symbol key for – « € …"
     }
     fn glyph(&self) -> char {
         '\u{E8D2}' // Font
@@ -245,17 +303,19 @@ impl Module for QuickAccent {
     }
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("quick_accent.delay_ms", 250);
+        cfg.set_default("quick_accent.language", "it");
     }
     fn enable(&mut self, cfg: &Config) {
         let delay_ms = cfg.usize("quick_accent.delay_ms", 250).min(2000) as u32;
-        self.hook = HookThread::start(on_key, move || setup(delay_ms), teardown);
+        let order = language_order(&cfg.str("quick_accent.language", "it").to_ascii_lowercase());
+        self.hook = HookThread::start(on_key, move || setup(delay_ms, order), teardown);
     }
     fn disable(&mut self) {
         self.hook = None;
     }
 }
 
-fn setup(delay_ms: u32) {
+fn setup(delay_ms: u32, order: &'static str) {
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let wc = WNDCLASSEXW {
@@ -285,6 +345,7 @@ fn setup(delay_ms: u32) {
         *STATE.lock().unwrap() = Some(State {
             machine: Machine {
                 delay_ms,
+                order,
                 ..Default::default()
             },
             popup,
@@ -315,7 +376,21 @@ fn on_key(e: KeyEvent) -> bool {
             .iter()
             .any(|&k| keys::is_down(k)),
     };
-    let (swallow, effect) = s.machine.step(e, mods);
+    let key = if !e.down || mods.command {
+        None
+    } else if is_letter_key(e.vk) {
+        Some((e.vk as u8).to_ascii_lowercase() as char)
+    } else if is_symbol_key(e.vk) {
+        // What the key types on the foreground window's layout; dead keys (US
+        // International quotes) type nothing yet and are left alone.
+        let thread = unsafe { GetWindowThreadProcessId(GetForegroundWindow(), None) };
+        let text = key_text(e, thread);
+        let mut chars = text.chars();
+        chars.next().filter(|_| chars.next().is_none())
+    } else {
+        None
+    };
+    let (swallow, effect) = s.machine.step(e, key, mods);
     // The window is updated through posted messages: nothing slow runs inside the hook.
     let post = |msg| unsafe {
         let _ = PostMessageW(Some(s.popup), msg, WPARAM(0), LPARAM(0));
@@ -456,13 +531,109 @@ mod tests {
         }
     }
 
+    /// A step for a letter key or a key that types nothing special.
+    fn step(m: &mut Machine, e: KeyEvent, mods: Mods) -> (bool, Effect) {
+        let key = (e.down && is_letter_key(e.vk)).then(|| (e.vk as u8).to_ascii_lowercase() as char);
+        m.step(e, key, mods)
+    }
+
     #[test]
     fn upper_case_choices() {
-        assert_eq!(choices(E, false)[1], 'é');
-        assert_eq!(choices(E, true)[1], 'É');
-        assert_eq!(choices(0x53, true)[0], 'ẞ');
-        assert!(choices(0x42, false).is_empty(), "b has no accents");
-        assert!(choices(0x31, false).is_empty(), "digits neither");
+        assert_eq!(choices('e', false, "")[1], 'é');
+        assert_eq!(choices('e', true, "")[1], 'É');
+        assert_eq!(choices('s', true, "")[0], 'ẞ');
+        assert!(choices('b', false, "").is_empty(), "b has no accents");
+        assert!(choices('1', false, "").is_empty(), "1 neither");
+        assert_eq!(
+            choices('e', true, "").last(),
+            Some(&'€'),
+            "symbols stay as they are"
+        );
+    }
+
+    #[test]
+    fn symbols_follow_the_letters() {
+        assert_eq!(choices('e', false, ""), "èéêëēėęě€".chars().collect::<Vec<_>>());
+        assert_eq!(choices('o', false, "")[8..], ['°', 'º']);
+        assert_eq!(choices('x', false, ""), ['×']);
+        assert_eq!(choices('$', false, ""), choices('4', false, ""));
+        assert_eq!(choices('-', false, "")[..2], ['–', '—']);
+        assert_eq!(choices('"', false, "")[0], '«');
+        assert_eq!(choices('>', false, "")[0], '≥');
+    }
+
+    #[test]
+    fn language_puts_its_letters_first() {
+        let first = |key, lang| choices(key, false, language_order(lang))[0];
+        assert_eq!(first('a', "it"), 'à');
+        assert_eq!(first('a', "de"), 'ä');
+        assert_eq!(first('a', "es"), 'á');
+        assert_eq!(first('a', "pt"), 'ã');
+        assert_eq!(first('e', "fr"), 'é');
+        assert_eq!(first('e', "it"), 'è');
+        assert_eq!(first('o', "es"), 'ó');
+        assert_eq!(first('s', "de"), 'ß');
+        assert_eq!(
+            choices('a', false, language_order("pt")),
+            "ãáâàäåæā".chars().collect::<Vec<_>>(),
+            "the rest keeps its order"
+        );
+        assert_eq!(
+            choices('e', false, language_order("all")),
+            choices('e', false, ""),
+            "all keeps the default order"
+        );
+        for lang in ["it", "fr", "de", "es", "pt", "all"] {
+            for key in "acdegilnorstuxyz".chars() {
+                let mut got = choices(key, false, language_order(lang));
+                let mut all = choices(key, false, "");
+                got.sort();
+                all.sort();
+                assert_eq!(got, all, "{lang} only reorders {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn symbol_key_with_shift_held() {
+        // Shift+4 is `$` on US and Italian layouts; Shift stays down while choosing.
+        let mut m = machine();
+        let shift = Mods {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(m.step(ev(0x34, true, 0), Some('$'), shift), (false, Effect::None));
+        assert_eq!(
+            m.step(ev(0x34, true, 50), Some('$'), shift),
+            (true, Effect::None),
+            "repeats are swallowed"
+        );
+        assert_eq!(
+            m.step(ev(keys::VK_SPACE, true, 400), None, shift),
+            (true, Effect::Show("€£¥¢".chars().collect(), 0))
+        );
+        assert_eq!(
+            m.step(ev(keys::VK_SPACE, true, 500), None, shift),
+            (true, Effect::Select(1)),
+            "Shift held for the key does not go backwards"
+        );
+        assert_eq!(m.step(ev(0x10, false, 550), None, Mods::default()).0, false);
+        assert_eq!(
+            m.step(ev(0x34, false, 600), None, Mods::default()),
+            (false, Effect::Commit('£'))
+        );
+    }
+
+    #[test]
+    fn keys_without_symbols_are_ignored() {
+        let mut m = machine();
+        let no = Mods::default();
+        m.step(ev(0x31, true, 0), Some('1'), no);
+        assert!(m.held.is_none());
+        assert_eq!(
+            m.step(ev(keys::VK_SPACE, true, 400), None, no),
+            (false, Effect::None)
+        );
     }
 
     #[test]
@@ -470,26 +641,32 @@ mod tests {
         let mut m = machine();
         let no = Mods::default();
         assert_eq!(
-            m.step(ev(E, true, 0), no),
+            step(&mut m, ev(E, true, 0), no),
             (false, Effect::None),
             "the letter is typed"
         );
         assert_eq!(
-            m.step(ev(E, true, 100), no),
+            step(&mut m, ev(E, true, 100), no),
             (true, Effect::None),
             "repeats are swallowed"
         );
         assert_eq!(
-            m.step(ev(keys::VK_SPACE, true, 400), no),
-            (true, Effect::Show(choices(E, false), 0))
+            step(&mut m, ev(keys::VK_SPACE, true, 400), no),
+            (true, Effect::Show(choices('e', false, ""), 0))
         );
-        assert_eq!(m.step(ev(keys::VK_SPACE, false, 450), no), (true, Effect::None));
         assert_eq!(
-            m.step(ev(keys::VK_SPACE, true, 500), no),
+            step(&mut m, ev(keys::VK_SPACE, false, 450), no),
+            (true, Effect::None)
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, true, 500), no),
             (true, Effect::Select(1))
         );
-        assert_eq!(m.step(ev(keys::VK_SPACE, false, 550), no), (true, Effect::None));
-        assert_eq!(m.step(ev(E, false, 600), no), (false, Effect::Commit('é')));
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, false, 550), no),
+            (true, Effect::None)
+        );
+        assert_eq!(step(&mut m, ev(E, false, 600), no), (false, Effect::Commit('é')));
         assert!(!m.open && m.held.is_none());
     }
 
@@ -497,27 +674,36 @@ mod tests {
     fn fast_typing_is_left_alone() {
         let mut m = machine();
         let no = Mods::default();
-        m.step(ev(0x41, true, 0), no);
+        step(&mut m, ev(0x41, true, 0), no);
         // "a " typed quickly, the letter still down when Space goes down.
-        assert_eq!(m.step(ev(keys::VK_SPACE, true, 80), no), (false, Effect::None));
-        assert_eq!(m.step(ev(keys::VK_SPACE, false, 120), no), (false, Effect::None));
-        assert_eq!(m.step(ev(0x41, false, 140), no), (false, Effect::None));
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, true, 80), no),
+            (false, Effect::None)
+        );
+        assert_eq!(
+            step(&mut m, ev(keys::VK_SPACE, false, 120), no),
+            (false, Effect::None)
+        );
+        assert_eq!(step(&mut m, ev(0x41, false, 140), no), (false, Effect::None));
     }
 
     #[test]
     fn escape_and_shortcuts() {
         let mut m = machine();
         let no = Mods::default();
-        m.step(ev(E, true, 0), no);
-        m.step(ev(keys::VK_SPACE, true, 300), no);
+        step(&mut m, ev(E, true, 0), no);
+        step(&mut m, ev(keys::VK_SPACE, true, 300), no);
         assert_eq!(
-            m.step(ev(keys::VK_LEFT, true, 350), no),
-            (true, Effect::Select(7)),
+            step(&mut m, ev(keys::VK_LEFT, true, 350), no),
+            (true, Effect::Select(8)),
             "wraps"
         );
-        assert_eq!(m.step(ev(keys::VK_ESCAPE, true, 400), no), (true, Effect::Hide));
         assert_eq!(
-            m.step(ev(E, false, 500), no),
+            step(&mut m, ev(keys::VK_ESCAPE, true, 400), no),
+            (true, Effect::Hide)
+        );
+        assert_eq!(
+            step(&mut m, ev(E, false, 500), no),
             (false, Effect::None),
             "keeps the plain e"
         );
@@ -527,9 +713,9 @@ mod tests {
             command: true,
             ..Default::default()
         };
-        m.step(ev(E, true, 1000), ctrl);
+        step(&mut m, ev(E, true, 1000), ctrl);
         assert_eq!(
-            m.step(ev(keys::VK_SPACE, true, 1400), ctrl),
+            step(&mut m, ev(keys::VK_SPACE, true, 1400), ctrl),
             (false, Effect::None)
         );
     }
@@ -537,14 +723,15 @@ mod tests {
     #[test]
     fn shift_or_caps_lock_give_capitals() {
         let mut m = machine();
-        m.step(
+        step(
+            &mut m,
             ev(E, true, 0),
             Mods {
                 caps: true,
                 ..Default::default()
             },
         );
-        let (_, shown) = m.step(ev(keys::VK_SPACE, true, 300), Mods::default());
-        assert_eq!(shown, Effect::Show(choices(E, true), 0));
+        let (_, shown) = step(&mut m, ev(keys::VK_SPACE, true, 300), Mods::default());
+        assert_eq!(shown, Effect::Show(choices('e', true, ""), 0));
     }
 }

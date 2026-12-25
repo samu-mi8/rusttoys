@@ -6,6 +6,8 @@
 mod calc;
 mod index;
 pub(crate) mod matcher;
+mod units;
+mod web;
 mod windows;
 
 use std::collections::HashMap;
@@ -66,6 +68,7 @@ const GLYPH_CALC: char = '\u{E8EF}';
 const GLYPH_SHELL: char = '\u{E756}';
 const GLYPH_APP: char = '\u{ECAA}';
 const GLYPH_WINDOW: char = '\u{E8A7}';
+const GLYPH_WEB: char = '\u{E774}'; // Globe
 
 #[derive(Clone)]
 enum Action {
@@ -75,6 +78,8 @@ enum Action {
     Window(usize),
     Copy(String),
     Shell(String),
+    /// A web address, opened in the default browser.
+    Url(String),
 }
 
 struct Item {
@@ -131,6 +136,8 @@ impl Fonts {
 pub struct Launcher {
     hwnd: HWND,
     max_rows: usize,
+    /// `launcher.search_url`, with `{query}` where the search goes.
+    search_url: String,
     apps: Vec<AppEntry>,
     /// Open windows, snapshotted each time the launcher is shown.
     windows: Vec<OpenWindow>,
@@ -151,7 +158,7 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    pub fn new(max_rows: usize) -> Box<Self> {
+    pub fn new(max_rows: usize, search_url: String) -> Box<Self> {
         unsafe {
             let hinst = GetModuleHandleW(None).expect("module handle");
             let wc = WNDCLASSEXW {
@@ -168,6 +175,7 @@ impl Launcher {
             let mut me = Box::new(Self {
                 hwnd: HWND::default(),
                 max_rows,
+                search_url,
                 apps: Vec::new(),
                 windows: Vec::new(),
                 indexed_at: None,
@@ -340,6 +348,16 @@ impl Launcher {
                     glyph: GLYPH_SHELL,
                 });
             }
+        } else if let Some(search) = q.strip_prefix('?') {
+            let search = search.trim();
+            if !search.is_empty() {
+                self.items.push(Item {
+                    title: format!("Search the web for \u{201C}{search}\u{201D}"),
+                    subtitle: format!("Web search · {}", web::host(&self.search_url)),
+                    action: Action::Url(web::search_url(&self.search_url, search)),
+                    glyph: GLYPH_WEB,
+                });
+            }
         } else if let Some(rest) = q.strip_prefix('<') {
             // Window switcher: every open window, front to back, filtered by the query.
             let nq = matcher::normalize(rest.trim());
@@ -370,6 +388,14 @@ impl Launcher {
                 self.items.push(Item {
                     title: format!("= {result}"),
                     subtitle: "Calculator · Enter copies the result".into(),
+                    action: Action::Copy(result),
+                    glyph: GLYPH_CALC,
+                });
+            } else if let Some((v, unit)) = units::convert(q) {
+                let result = calc::format(v, q.contains(','));
+                self.items.push(Item {
+                    title: format!("= {result} {unit}"),
+                    subtitle: "Unit conversion · Enter copies the result".into(),
                     action: Action::Copy(result),
                     glyph: GLYPH_CALC,
                 });
@@ -493,6 +519,10 @@ impl Launcher {
                         None,
                         SW_SHOWNORMAL,
                     );
+                }
+                Action::Url(url) => {
+                    let url = wide(&url);
+                    ShellExecuteW(None, w!("open"), PCWSTR(url.as_ptr()), None, None, SW_SHOWNORMAL);
                 }
             }
         }
@@ -942,7 +972,7 @@ impl crate::modules::Module for LauncherModule {
         "Launcher"
     }
     fn description(&self) -> &'static str {
-        "Open apps, switch to an open window (also with <), calculate, run commands with >"
+        "Open apps, switch to an open window (also with <), calculate, run commands with >, search the web with ?"
     }
     fn glyph(&self) -> char {
         GLYPH_SEARCH
@@ -952,10 +982,15 @@ impl crate::modules::Module for LauncherModule {
     }
     fn default_options(&self, cfg: &mut crate::config::Config) {
         cfg.set_default("launcher.max_rows", 8);
+        cfg.set_default("launcher.search_url", web::DEFAULT_SEARCH_URL);
     }
     fn enable(&mut self, cfg: &crate::config::Config) {
         let rows = cfg.usize("launcher.max_rows", 8).clamp(1, 20);
-        self.launcher = Some(Launcher::new(rows));
+        let mut search_url = cfg.str("launcher.search_url", web::DEFAULT_SEARCH_URL);
+        if search_url.trim().is_empty() {
+            search_url = web::DEFAULT_SEARCH_URL.to_string();
+        }
+        self.launcher = Some(Launcher::new(rows, search_url));
     }
     fn disable(&mut self) {
         self.launcher = None;

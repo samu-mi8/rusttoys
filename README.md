@@ -17,16 +17,16 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 
 | Module | Default hotkey | What it does |
 |---|---|---|
-| **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator, `> command` runner |
+| **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator and unit conversion, `> command` runner, `? web search` |
 | **Always On Top** | `Win+Ctrl+T` | Pins the active window above all others and outlines it; press again to unpin |
-| **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX or RGB) |
+| **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX, RGB, HSL, HSV, CSS); remembers the last 10 |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
 | **Screen Ruler** | `Win+Alt+M` | Measures on screen in pixels: hover to find the edges around the cursor, drag for a box |
 | **Crop And Lock** | `Win+Alt+T` | Crops part of the active window into a small live copy that stays on top |
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
 | **Clipboard History** | `Win+Alt+V` | Remembers the last texts you copied (in memory only) and pastes any of them again |
 | **Text Snippets** | — | Type an abbreviation (`;mail`) and it becomes a longer text, in any app *(off by default)* |
-| **Quick Accent** | — | Hold a letter and tap `Space` to pick `è é ê ë…` *(off by default)* |
+| **Quick Accent** | — | Hold a letter and tap `Space` to pick `è é ê ë…`, or a symbol key for `– « € …` *(off by default)* |
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
 | **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue) |
 | **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
@@ -55,6 +55,13 @@ System → Light → Dark (`general.theme` in `config.ini`).
   `Enter` brings the window to the front, restoring it if minimized.
 - Calculator: `(2+3)*4,5` → `= 22,5`; `Enter` copies. `+ - * / % ^`, parentheses, `pi`, `e`,
   `sqrt sin cos tan ln log abs round floor ceil`.
+- Unit conversion: `10 km in mi` → `= 6.21371 mi`, also with `to` (`100 f to c`, `2 GB to MB`)
+  and a decimal comma (`1,5 kg in lb`). Length (`m km cm mm µm nm mi yd ft in nmi`), mass
+  (`kg g mg µg t lb oz st`), temperature (`c f k`, with or without `°`), volume (`l ml cl dl
+  m3 cm3 gal qt pt cup floz tbsp tsp`, US measures) and data (`B KB MB GB TB PB` decimal,
+  `KiB MiB GiB TiB` binary, `bit kbit Mbit Gbit`). Results have 6 significant digits.
+- Web search: `? query` shows a row that opens the default browser on `launcher.search_url`
+  (DuckDuckGo by default; `{query}` marks where the encoded search goes).
 - Keys: `↑ ↓ PgUp PgDn`, `Enter` opens, `Ctrl+Shift+Enter` as administrator, `Esc` clears
   then hides, `Ctrl+Backspace` deletes a word, `Ctrl+V` pastes.
 
@@ -62,6 +69,17 @@ System → Light → Dark (`general.theme` in `config.ini`).
 
 Arrow keys move the cursor by one pixel, `Enter`/`Space` or a click copies, right click or
 `Esc` (or the hotkey again) cancels. The click is swallowed, so nothing underneath reacts.
+
+`color_picker.format` picks what is copied: `hex` (`#12ABFF`, default), `rgb`
+(`18, 171, 255`), `css` (`rgb(18, 171, 255)`), `hsl` (`hsl(201, 100%, 54%)`) or `hsv`
+(`hsv(201, 93%, 100%)`). The magnifier shows that format and, below it, HEX (CSS when
+the format is HEX).
+
+The last 10 colours picked are remembered **in memory only** (switching the module off
+forgets them) and shown as a strip of swatches under the magnifier, newest on the left.
+`Tab` or `H` walks through them (`Shift` backwards) and `Enter` copies the chosen one again;
+moving the mouse goes back to the colour under the cursor. `1`-`9` and `0` copy a swatch
+straight away.
 
 ### Screen Ruler details
 
@@ -128,13 +146,21 @@ prefix = ;
 mail = name@example.com
 sig = Best regards,\nSamuele
 today = {date}
+quote = «{clipboard}»
+b = <b>{cursor}</b>
 ```
 
 Typing `;mail` anywhere replaces it with the address. In texts, `\n` is a new line, `\t` a
 tab and `\\` a backslash; `{date}` and `{time}` become today's date and the time in your
-Windows format. Abbreviations only expand at the start of a word (`x;mail` does not), are
-lowercase (INI keys are), and a short one fires as soon as it is typed, so `;m` would hide
-`;mail`. The text is typed as Unicode input, so it works whatever the keyboard layout.
+Windows format, `{clipboard}` the text in the clipboard. Abbreviations only expand at the
+start of a word (`x;mail` does not), are lowercase (INI keys are), and a short one fires as
+soon as it is typed, so `;m` would hide `;mail`. The text is typed as Unicode input, so it
+works whatever the keyboard layout.
+
+`{cursor}` marks where the caret ends up: after typing, the snippet presses `Left` once
+per character after it (a line break, an accented letter or an emoji with a skin tone
+count as one), so `b = <b>{cursor}</b>` leaves you typing between the tags. Editors that
+indent new lines by themselves may land it a few characters off.
 
 To recognise abbreviations the module keeps the last 40 characters typed, **in memory
 only**, and forgets them on `Enter`, `Tab`, arrow keys, shortcuts and when another window
@@ -150,7 +176,30 @@ keeps the plain letter. `Shift` or `Caps Lock` give capitals (`É`).
 
 The strip opens only once the letter has been held for `quick_accent.delay_ms` (250 ms),
 so typing fast ("la casa") never triggers it. While the module is on, a held letter does
-not auto-repeat. Letters: `a c d e g i l n o r s t u y z`. Off by default.
+not auto-repeat. Letters: `a c d e g i l n o r s t u x y z`. Off by default.
+
+`quick_accent.language` (`it`, `fr`, `de`, `es`, `pt` or `all`; default `it`) puts the
+letters that language uses most first: `à` for `a` in Italian, `ä` in German, `ã` in
+Portuguese. Some letters end with symbols: `e` → `€`, `o` → `° º`, `c` → `©`, `r` → `®`,
+`t` → `™`, `x` → `×`.
+
+Punctuation keys work the same way. They are recognised by the character they type on
+the active keyboard layout, so on the Italian layout `?` is `Shift` + the `'` key and on
+the US one `Shift` + `/`; hold `Shift` too while choosing (it does not go backwards then):
+
+| Character typed | Offers | US key | Italian key |
+|---|---|---|---|
+| `-` | `– — − ‑` (en, em dash, minus, non-breaking hyphen) | `-` | `-` (next to right `Shift`) |
+| `'` or `"` | `« » “ ” ‘ ’ „` | `'`, `Shift+'` | `'` (next to `0`), `Shift+2` |
+| `4` or `$` | `€ £ ¥ ¢` | `4`, `Shift+4` | `4`, `Shift+4` |
+| `.` | `… · •` | `.` | `.` |
+| `?` / `!` | `¿` / `¡` | `Shift+/` / `Shift+1` | `Shift+'` / `Shift+1` |
+| `/` | `÷` | `/` | `Shift+7` |
+| `<` / `>` | `≤ ≥ ← →` | `Shift+,` / `Shift+.` | `<` / `Shift+<` |
+| `=` | `≠ ≈ ±` | `=` | `Shift+0` |
+
+Dead keys (the quotes of US International) type nothing until the next key, so they are
+left alone.
 
 ### Mouse Jump details
 
@@ -255,7 +304,7 @@ src/
   tray.rs, autostart.rs, util.rs
   modules/
     mod.rs           Module trait + list
-    launcher/        app index, open windows, matcher, calculator, UI
+    launcher/        app index, open windows, matcher, calculator, units, web search, UI
     always_on_top.rs color_picker.rs text_extractor.rs screen_ruler.rs
     crop_and_lock.rs plain_paste.rs clipboard_history.rs text_snippets.rs
     quick_accent.rs find_my_mouse.rs mouse_highlighter.rs mouse_jump.rs
@@ -281,9 +330,11 @@ theme = system
 enabled = true
 hotkey = Alt+Space
 max_rows = 8
+; {query} becomes the encoded search, for example https://www.google.com/search?q={query}
+search_url = https://duckduckgo.com/?q={query}
 
 [color_picker]
-; hex or rgb
+; hex, rgb, css, hsl or hsv
 format = hex
 
 [clipboard_history]
@@ -302,6 +353,8 @@ tolerance = 30
 
 [quick_accent]
 delay_ms = 250
+; it, fr, de, es, pt or all: which accented letters come first
+language = it
 
 [keyboard_manager]
 remap = CapsLock -> Esc; Ctrl+Q -> Alt+F4
@@ -366,19 +419,16 @@ OneDrive with `CARGO_TARGET_DIR`.
       restarts, per-app exclusions.
 - [ ] Image Resizer: custom size and format conversion in the window, all frames of
       animated GIFs, JPEG quality setting.
-- [ ] Launcher: unit and currency conversion, web search shortcut, files through the
-      Windows Search index.
-- [ ] Color Picker: history of picked colours, HSL and other formats.
+- [ ] Launcher: currency conversion, files through the Windows Search index.
+- [x] Color Picker: history of picked colours, HSL and other formats.
 - [ ] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
 - [ ] Keyboard Manager: rules that apply only in some apps, remapping a key to a text, an
       editor for the rules in the Settings window.
 - [ ] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
-- [ ] Text Snippets: snippets from the clipboard (`{clipboard}`), cursor placement inside
-      the text, per-app snippets, an editor in the Settings window.
-- [ ] Quick Accent: symbols and currencies (`€ £ ¥`, `– —`, `« »`), a choice of languages
-      to order the letters, a configurable activation key.
+- [ ] Text Snippets: per-app snippets, an editor in the Settings window.
+- [ ] Quick Accent: a configurable activation key.
 - [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
 - [ ] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
       used, opacity and click-through for the copy.

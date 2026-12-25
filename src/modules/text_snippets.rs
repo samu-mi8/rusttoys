@@ -9,7 +9,8 @@
 //! ```
 //!
 //! Typing `;mail` replaces it with the address. In a text, `\n` is a new line, `\t` a tab,
-//! `{date}` and `{time}` today's date and the time in the user's format.
+//! `{date}` and `{time}` today's date and the time in the user's format, `{clipboard}`
+//! the text in the clipboard; the caret ends up where `{cursor}` is.
 //!
 //! The module remembers only the last few characters typed, in memory, to recognise an
 //! abbreviation; they are forgotten on `Enter`, `Tab`, arrow keys, shortcuts and when
@@ -18,6 +19,7 @@
 use std::sync::Mutex;
 
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, GetKeyboardLayout, ToUnicodeEx};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -25,6 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 use super::Module;
 use crate::config::Config;
 use crate::keys::{self, HookThread, KeyEvent};
+use crate::util::clipboard_text;
 
 /// How many typed characters are remembered (longer abbreviations cannot match).
 const MEMORY: usize = 40;
@@ -108,10 +111,80 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// Fills `{date}` and `{time}` in.
-fn fill_placeholders(text: &str) -> String {
+/// Fills the placeholders of a snippet in one pass, asking `value` for each `{name}`
+/// (`None`: not a placeholder, kept as typed). The first `{cursor}` marks where the caret
+/// should end up; returns the text and how many `Left` presses take the caret there from
+/// the end of the text. A `{cursor}` inside a value (the clipboard's) stays text.
+fn expand(text: &str, mut value: impl FnMut(&str) -> Option<String>) -> (String, usize) {
+    let mut out = String::new();
+    let mut cursor = None;
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            rest = &rest[open..];
+            break;
+        };
+        let name = &after[..close];
+        if name == "cursor" {
+            cursor.get_or_insert(out.len()); // later ones are dropped
+        } else if let Some(v) = value(name) {
+            out.push_str(&v);
+        } else {
+            // Not ours: keep the brace and look for placeholders after it.
+            out.push('{');
+            rest = after;
+            continue;
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    let left = cursor.map_or(0, |at| caret_steps(&out[at..]));
+    (out, left)
+}
+
+/// How many `Left` presses move the caret back over `s` once typed: one per line break
+/// and per user-perceived character. Combining marks, variation selectors, skin tones,
+/// emoji joined with ZWJ and flag pairs belong to the character before them; `\r` is
+/// not typed at all (`\n` is the line break).
+fn caret_steps(s: &str) -> usize {
+    let mut steps = 0;
+    let mut prev = None;
+    let mut flag_half = false;
+    for c in s.chars() {
+        let mut joins = matches!(c,
+            '\r'
+            | '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{200D}'
+            | '\u{20D0}'..='\u{20FF}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FE20}'..='\u{FE2F}'
+            | '\u{1F3FB}'..='\u{1F3FF}'
+            | '\u{E0020}'..='\u{E007F}')
+            || prev == Some('\u{200D}');
+        if ('\u{1F1E6}'..='\u{1F1FF}').contains(&c) {
+            // Regional indicators pair up into one flag.
+            joins |= flag_half;
+            flag_half = !flag_half;
+        } else {
+            flag_half = false;
+        }
+        if !joins {
+            steps += 1;
+        }
+        prev = Some(c);
+    }
+    steps
+}
+
+/// Fills `{date}`, `{time}`, `{clipboard}` and `{cursor}` in: the text to type and how
+/// many `Left` presses to send after it. Each value is looked up only when used.
+fn fill_placeholders(text: &str) -> (String, usize) {
     if !text.contains('{') {
-        return text.to_string();
+        return (text.to_string(), 0);
     }
     let mut buf = [0u16; 128];
     let mut format = |date: bool| unsafe {
@@ -135,9 +208,26 @@ fn fill_placeholders(text: &str) -> String {
         };
         String::from_utf16_lossy(&buf[..(n.max(1) - 1) as usize])
     };
-    let date = format(true);
-    let time = format(false);
-    text.replace("{date}", &date).replace("{time}", &time)
+    expand(text, |name| match name {
+        "date" => Some(format(true)),
+        "time" => Some(format(false)),
+        "clipboard" => Some(clipboard_text(HWND::default()).unwrap_or_default()),
+        _ => None,
+    })
+}
+
+/// Erases the abbreviation, types the snippet and puts the caret on its `{cursor}`.
+fn type_snippet(erase: usize, text: &str) {
+    let (text, left) = fill_placeholders(text);
+    let mut inputs = Vec::new();
+    for _ in 0..erase {
+        inputs.extend(keys::tap(keys::VK_BACK));
+    }
+    inputs.extend(keys::text(&text));
+    for _ in 0..left {
+        inputs.extend(keys::tap(keys::VK_LEFT));
+    }
+    keys::send(&inputs);
 }
 
 struct State {
@@ -207,7 +297,7 @@ impl Module for TextSnippets {
 
 /// The text a key produces with the current modifiers and the foreground window's
 /// keyboard layout, without disturbing dead-key state (`ToUnicodeEx` flag 4).
-fn key_text(e: KeyEvent, thread: u32) -> String {
+pub(super) fn key_text(e: KeyEvent, thread: u32) -> String {
     let mut state = [0u8; 256];
     for vk in [
         keys::VK_SHIFT,
@@ -284,12 +374,13 @@ fn on_key(e: KeyEvent) -> bool {
     let Some((erase, text)) = last.and_then(|c| s.expander.typed(c)) else {
         return false;
     };
-    let mut inputs = Vec::new();
-    for _ in 0..erase {
-        inputs.extend(keys::tap(keys::VK_BACK));
+    if text.contains("{clipboard}") {
+        // Reading the clipboard can wait on the app that owns it (delayed rendering):
+        // never inside the hook, which Windows drops if it is slow.
+        std::thread::spawn(move || type_snippet(erase, &text));
+    } else {
+        type_snippet(erase, &text);
     }
-    inputs.extend(keys::text(&fill_placeholders(&text)));
-    keys::send(&inputs);
     true // the abbreviation's last key is never typed
 }
 
@@ -359,7 +450,61 @@ mod tests {
     #[test]
     fn escapes() {
         assert_eq!(unescape(r"a\nb\tc\\d\q"), "a\nb\tc\\d\\q");
-        assert_eq!(fill_placeholders("no braces"), "no braces");
-        assert!(!fill_placeholders("{date} {time}").contains('{'));
+        assert_eq!(fill_placeholders("no braces"), ("no braces".into(), 0));
+        assert!(!fill_placeholders("{date} {time}").0.contains('{'));
+    }
+
+    fn fill(text: &str) -> (String, usize) {
+        expand(text, |name| match name {
+            "date" => Some("25/12/2026".into()),
+            "clipboard" => Some("pasted {cursor} {date}".into()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn placeholders() {
+        assert_eq!(fill("on {date}."), ("on 25/12/2026.".into(), 0));
+        assert_eq!(
+            fill("[{clipboard}]"),
+            ("[pasted {cursor} {date}]".into(), 0),
+            "values are not expanded again"
+        );
+        assert_eq!(fill("{unknown} {date"), ("{unknown} {date".into(), 0));
+        assert_eq!(fill("{{date}}"), ("{25/12/2026}".into(), 0));
+        assert_eq!(fill(""), (String::new(), 0));
+    }
+
+    #[test]
+    fn cursor_counts_left_presses() {
+        assert_eq!(fill("<b>{cursor}</b>"), ("<b></b>".into(), 4));
+        assert_eq!(fill("{cursor}"), (String::new(), 0));
+        assert_eq!(fill("x{cursor}"), ("x".into(), 0));
+        assert_eq!(
+            fill("Dear {cursor},\nBye"),
+            ("Dear ,\nBye".into(), 5),
+            "a line break is one press"
+        );
+        assert_eq!(
+            fill("a{cursor}b{cursor}c"),
+            ("abc".into(), 2),
+            "the first one wins"
+        );
+        assert_eq!(fill("({cursor}) {date}").1, 12, "after filling the values");
+        assert_eq!(fill("{cursor}{clipboard}").1, 22);
+        assert_eq!(fill("{cursor}\r\n").1, 1, "\\r is not typed");
+    }
+
+    #[test]
+    fn caret_steps_follow_characters() {
+        assert_eq!(caret_steps("abc"), 3);
+        assert_eq!(caret_steps("è"), 1, "precomposed");
+        assert_eq!(caret_steps("e\u{301}"), 1, "combining accent");
+        assert_eq!(caret_steps("😀"), 1, "one char, two UTF-16 units");
+        assert_eq!(caret_steps("👍🏽"), 1, "skin tone");
+        assert_eq!(caret_steps("👩‍💻!"), 2, "ZWJ sequence");
+        assert_eq!(caret_steps("🇮🇹🇫🇷"), 2, "two flags");
+        assert_eq!(caret_steps("❤\u{FE0F}"), 1, "variation selector");
+        assert_eq!(caret_steps("a\tb"), 3);
     }
 }
