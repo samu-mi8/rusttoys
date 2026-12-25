@@ -134,13 +134,21 @@ prefix = ;
 mail = name@example.com
 sig = Best regards,\nSamuele
 today = {date}
+quote = «{clipboard}»
+b = <b>{cursor}</b>
 ```
 
 Typing `;mail` anywhere replaces it with the address. In texts, `\n` is a new line, `\t` a
 tab and `\\` a backslash; `{date}` and `{time}` become today's date and the time in your
-Windows format. Abbreviations only expand at the start of a word (`x;mail` does not), are
-lowercase (INI keys are), and a short one fires as soon as it is typed, so `;m` would hide
-`;mail`. The text is typed as Unicode input, so it works whatever the keyboard layout.
+Windows format, `{clipboard}` the text in the clipboard. Abbreviations only expand at the
+start of a word (`x;mail` does not), are lowercase (INI keys are), and a short one fires as
+soon as it is typed, so `;m` would hide `;mail`. The text is typed as Unicode input, so it
+works whatever the keyboard layout.
+
+`{cursor}` marks where the caret ends up: after typing, the snippet presses `Left` once
+per character after it (a line break, an accented letter or an emoji with a skin tone
+count as one), so `b = <b>{cursor}</b>` leaves you typing between the tags. Editors that
+indent new lines by themselves may land it a few characters off.
 
 To recognise abbreviations the module keeps the last 40 characters typed, **in memory
 only**, and forgets them on `Enter`, `Tab`, arrow keys, shortcuts and when another window
@@ -385,8 +393,7 @@ OneDrive with `CARGO_TARGET_DIR`.
       editor for the rules in the Settings window.
 - [ ] Screen Ruler: spacing mode (distance between two objects), measuring in DIPs on
       scaled monitors, a guide that stays on screen.
-- [ ] Text Snippets: snippets from the clipboard (`{clipboard}`), cursor placement inside
-      the text, per-app snippets, an editor in the Settings window.
+- [ ] Text Snippets: per-app snippets, an editor in the Settings window.
 - [ ] Quick Accent: a configurable activation key.
 - [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
 - [ ] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
