@@ -28,7 +28,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
 | **Clipboard History** | `Win+Alt+V` | Remembers the texts and images you copied, with pins, and pastes any of them again |
 | **Text Snippets** | — | Type an abbreviation (`;mail`) and it becomes a longer text, in any app *(off by default)* |
-| **Quick Accent** | — | Hold a letter and tap `Space` to pick `è é ê ë…`, or a symbol key for `– « € …` *(off by default)* |
+| **Quick Accent** | — | Hold a letter and tap `Space` (or `Left`/`Right`, configurable) to pick `è é ê ë…`, or a symbol key for `– « € …` *(off by default)* |
 | **Find My Mouse** | `Win+Shift+F` | Dims the screen around a spotlight that shrinks onto the cursor |
 | **Mouse Highlighter** | `Win+Shift+H` | While on, every click shows a coloured circle (left yellow, right blue) |
 | **Mouse Jump** | `Win+Shift+D` | A small picture of all your monitors: click a spot and the cursor jumps there |
@@ -379,9 +379,18 @@ Hold a letter and tap `Space`: a strip of accented letters appears above the tex
 move either way); releasing the letter types the chosen one in place of the letter. `Esc`
 keeps the plain letter. `Shift` or `Caps Lock` give capitals (`É`).
 
+`quick_accent.activation` chooses the key that opens the strip:
+
+- `space` (default): as above; the arrows only move a strip that is already open.
+- `left_right`: like PowerToys, `Right` opens the strip on the first choice and `Left` on
+  the last, then both move; `Space` always types a normal space (and closes an open strip,
+  keeping the plain letter).
+- `both`: either key opens it.
+
 The strip opens only once the letter has been held for `quick_accent.delay_ms` (250 ms),
-so typing fast ("la casa") never triggers it. While the module is on, a held letter does
-not auto-repeat. Letters: `a c d e g i l n o r s t u x y z`. Off by default.
+so typing fast ("la casa") never triggers it: an activation key pressed sooner is typed
+as usual. While the module is on, a held letter does not auto-repeat. Letters:
+`a c d e g i l n o r s t u x y z`. Off by default.
 
 `quick_accent.language` (`it`, `fr`, `de`, `es`, `pt` or `all`; default `it`) puts the
 letters that language uses most first: `à` for `a` in Italian, `ä` in German, `ã` in
@@ -935,6 +944,8 @@ units = px
 delay_ms = 250
 ; it, fr, de, es, pt or all: which accented letters come first
 language = it
+; space, left_right (the arrows open the strip, Space types a space) or both
+activation = space
 
 [keyboard_manager]
 ; [apps] From -> To; To is a key, a shortcut, None or a "quoted text"
@@ -1053,7 +1064,7 @@ OneDrive with `CARGO_TARGET_DIR`.
       scaled monitors, a guide that stays on screen.
 - [x] Text Snippets: per-app snippets.
 - [ ] Text Snippets: an editor in the Settings window.
-- [ ] Quick Accent: a configurable activation key.
+- [x] Quick Accent: a configurable activation key (`Space`, `Left`/`Right` or both).
 - [ ] Mouse Jump: live preview instead of a snapshot, window titles on hover.
 - [x] Window Layouts: restoring a window's size when it is dragged out of a zone, moving to
       the next monitor after the last zone.
