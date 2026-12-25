@@ -19,7 +19,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 |---|---|---|
 | **Launcher** | `Alt+Space` | Search and open apps (desktop and Store, with icons), switch to open windows, inline calculator, `> command` runner |
 | **Always On Top** | `Win+Ctrl+T` | Pins the active window above all others and outlines it; press again to unpin |
-| **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX or RGB) |
+| **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX, RGB, HSL, HSV, CSS); remembers the last 10 |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
 | **Screen Ruler** | `Win+Alt+M` | Measures on screen in pixels: hover to find the edges around the cursor, drag for a box |
 | **Crop And Lock** | `Win+Alt+T` | Crops part of the active window into a small live copy that stays on top |
@@ -57,6 +57,17 @@ the mouse wheel when it does not fit on screen.
 
 Arrow keys move the cursor by one pixel, `Enter`/`Space` or a click copies, right click or
 `Esc` (or the hotkey again) cancels. The click is swallowed, so nothing underneath reacts.
+
+`color_picker.format` picks what is copied: `hex` (`#12ABFF`, default), `rgb`
+(`18, 171, 255`), `css` (`rgb(18, 171, 255)`), `hsl` (`hsl(201, 100%, 54%)`) or `hsv`
+(`hsv(201, 93%, 100%)`). The magnifier shows that format and, below it, HEX (CSS when
+the format is HEX).
+
+The last 10 colours picked are remembered **in memory only** (switching the module off
+forgets them) and shown as a strip of swatches under the magnifier, newest on the left.
+`Tab` or `H` walks through them (`Shift` backwards) and `Enter` copies the chosen one again;
+moving the mouse goes back to the colour under the cursor. `1`-`9` and `0` copy a swatch
+straight away.
 
 ### Screen Ruler details
 
@@ -280,7 +291,7 @@ hotkey = Alt+Space
 max_rows = 8
 
 [color_picker]
-; hex or rgb
+; hex, rgb, css, hsl or hsv
 format = hex
 
 [clipboard_history]
@@ -367,7 +378,7 @@ OneDrive with `CARGO_TARGET_DIR`.
       animated GIFs, JPEG quality setting.
 - [ ] Launcher: unit and currency conversion, web search shortcut, files through the
       Windows Search index.
-- [ ] Color Picker: history of picked colours, HSL and other formats.
+- [x] Color Picker: history of picked colours, HSL and other formats.
 - [ ] Text Extractor: choose the OCR language, keep line breaks or join lines.
 - [ ] Mouse Highlighter: optional always-on spotlight around the cursor.
 - [ ] Keyboard Manager: rules that apply only in some apps, remapping a key to a text, an
