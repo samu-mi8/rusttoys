@@ -765,6 +765,10 @@ unsafe fn outline(dc: HDC, r: RECT, c: COLORREF) {
 }
 
 unsafe fn text(dc: HDC, font: HFONT, color: COLORREF, s: &str, mut r: RECT) {
+    // See ui::draw_text: DrawTextW must not get an empty (dangling) slice.
+    if s.is_empty() {
+        return;
+    }
     SelectObject(dc, font.into());
     SetTextColor(dc, color);
     SetBkMode(dc, TRANSPARENT);

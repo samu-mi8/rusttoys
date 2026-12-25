@@ -82,6 +82,11 @@ pub fn round_rect(dc: HDC, r: RECT, radius: i32, fill_color: COLORREF, border: O
 
 /// Single-line text (the DC must already be in TRANSPARENT background mode).
 pub fn draw_text(dc: HDC, font: HFONT, color: COLORREF, s: &str, mut r: RECT, fmt: DRAW_TEXT_FORMAT) {
+    // An empty Vec has a dangling pointer, and DrawTextW with DT_END_ELLIPSIS reads the
+    // first character even when the length is 0: an access violation inside WM_PAINT.
+    if s.is_empty() {
+        return;
+    }
     unsafe {
         SelectObject(dc, font.into());
         SetTextColor(dc, color);

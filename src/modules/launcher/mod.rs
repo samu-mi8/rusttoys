@@ -895,6 +895,10 @@ unsafe fn round_rect(dc: HDC, r: RECT, radius: i32, color: COLORREF) {
 }
 
 unsafe fn draw_text(dc: HDC, font: HFONT, color: COLORREF, s: &str, mut r: RECT, fmt: DRAW_TEXT_FORMAT) {
+    // See ui::draw_text: DrawTextW must not get an empty (dangling) slice.
+    if s.is_empty() {
+        return;
+    }
     SelectObject(dc, font.into());
     SetTextColor(dc, color);
     let mut t = utf16(s);
