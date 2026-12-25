@@ -22,6 +22,7 @@ pub mod screen_ruler;
 pub mod text_extractor;
 pub mod text_snippets;
 pub mod window_walker;
+pub mod zoom;
 
 use crate::config::Config;
 
@@ -74,6 +75,7 @@ pub fn all() -> Vec<Box<dyn Module>> {
         Box::new(find_my_mouse::FindMyMouse),
         Box::new(mouse_highlighter::MouseHighlighter::default()),
         Box::new(mouse_jump::MouseJump),
+        Box::new(zoom::Zoom::default()),
         Box::new(keyboard_manager::KeyboardManager::default()),
         Box::new(file_locksmith::FileLocksmith),
         Box::new(image_resizer::ImageResizer::default()),
