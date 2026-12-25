@@ -1,35 +1,48 @@
-//! Clipboard History: remembers the last texts you copied and pastes any of them again.
+//! Clipboard History: remembers the last texts and images you copied and pastes any of
+//! them again.
 //!
 //! While enabled, a message-only window is told about every clipboard change
-//! (`AddClipboardFormatListener`, no polling). Texts are kept in memory only: nothing is
-//! written to disk, and switching the module off forgets them. Content that password
-//! managers mark as private is skipped. The hotkey opens a list next to the text caret
-//! (or the mouse): type to filter, `Enter` pastes into the window that was active.
+//! (`AddClipboardFormatListener`, no polling). Entries live in memory; only when
+//! `persist = true` are pinned texts (and, with `persist_recent`, the recent ones) also
+//! written to a DPAPI-encrypted file (see `store`). Content that password managers mark
+//! as private, or that comes from an excluded program, is skipped. The hotkey opens a list
+//! next to the text caret (or the mouse): type to filter, `Enter` pastes into the window
+//! that was active, `Ctrl+P` pins.
 
-use std::time::Instant;
+mod dib;
+mod owner;
+mod store;
+
+use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject, SetBkMode, DT_CENTER,
-    DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_VCENTER, FW_NORMAL, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    EndPaint, GetMonitorInfoW, InvalidateRect, MonitorFromPoint, SelectObject, SetBkMode, SetBrushOrgEx,
+    SetStretchBltMode, StretchDIBits, BITMAPINFO, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_RIGHT, DT_VCENTER, FW_NORMAL, HALFTONE, HBITMAP, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     PAINTSTRUCT, SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::DataExchange::{
-    AddClipboardFormatListener, CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    RegisterClipboardFormatW, RemoveClipboardFormatListener,
+    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, RemoveClipboardFormatListener,
+    SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::{CF_BITMAP, CF_DIB, CF_DIBV5, CF_UNICODETEXT};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, VIRTUAL_KEY, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_UP,
+    GetKeyState, SetFocus, VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT,
+    VK_PRIOR, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetForegroundWindow,
@@ -50,8 +63,13 @@ use crate::util::{scale, set_clipboard_text};
 const LISTENER_CLASS: PCWSTR = w!("RustToysClipListener");
 const POPUP_CLASS: PCWSTR = w!("RustToysClipHistory");
 const RETRY_TIMER: usize = 1;
+/// One-shot timer that writes the encrypted file a moment after the last change.
+const SAVE_TIMER: usize = 2;
+const SAVE_DELAY_MS: u32 = 1500;
 /// Texts longer than this many bytes are not remembered.
 const MAX_TEXT: usize = 1 << 20;
+/// Images larger than this (as a packed DIB) are not remembered.
+const MAX_IMAGE: usize = 32 << 20;
 const MAX_ROWS: usize = 8;
 
 // Layout, in 96-DPI pixels.
@@ -61,7 +79,43 @@ const ROW_H: i32 = 48;
 const PAD: i32 = 6;
 const HINT_H: i32 = 28;
 
+const PIN_W: i32 = 30;
+const VK_P: VIRTUAL_KEY = VIRTUAL_KEY(b'P' as u16);
+const THUMB_W: i32 = 64;
+const THUMB_H: i32 = 38;
+
 const GLYPH_SEARCH: char = '\u{E721}';
+const GLYPH_PIN: char = '\u{E718}';
+const GLYPH_PINNED: char = '\u{E840}';
+
+/// Problems with the saved file are reported once per run, not on every enable.
+static STORE_WARNED: AtomicBool = AtomicBool::new(false);
+
+fn warn_store_once(text: &str) {
+    if !STORE_WARNED.swap(true, Ordering::Relaxed) {
+        crate::notify("Clipboard History", text);
+    }
+}
+
+struct Settings {
+    max_items: usize,
+    max_images: usize,
+    exclude: Vec<String>,
+    persist: bool,
+    persist_recent: bool,
+}
+
+impl Settings {
+    fn read(cfg: &Config) -> Self {
+        Self {
+            max_items: cfg.usize("clipboard_history.max_items", 30).clamp(1, 500),
+            max_images: cfg.usize("clipboard_history.max_images", 5).min(50),
+            exclude: owner::parse_list(&cfg.str("clipboard_history.exclude", owner::DEFAULT_EXCLUDE)),
+            persist: cfg.bool("clipboard_history.persist", false),
+            persist_recent: cfg.bool("clipboard_history.persist_recent", false),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct ClipboardHistory {
@@ -76,7 +130,7 @@ impl Module for ClipboardHistory {
         "Clipboard History"
     }
     fn description(&self) -> &'static str {
-        "Remembers the last texts you copied (in memory only) and pastes them again"
+        "Remembers the texts and images you copied, with pins, and pastes them again"
     }
     fn glyph(&self) -> char {
         '\u{E81C}' // History
@@ -86,10 +140,18 @@ impl Module for ClipboardHistory {
     }
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("clipboard_history.max_items", 30);
+        cfg.set_default("clipboard_history.max_images", 5);
+        cfg.set_default("clipboard_history.exclude", owner::DEFAULT_EXCLUDE);
+        cfg.set_default("clipboard_history.persist", false);
+        cfg.set_default("clipboard_history.persist_recent", false);
     }
     fn enable(&mut self, cfg: &Config) {
-        let max_items = cfg.usize("clipboard_history.max_items", 30).clamp(1, 500);
-        self.state = State::new(max_items);
+        let settings = Settings::read(cfg);
+        if !settings.persist {
+            // Persistence switched off (or never on): nothing may stay on disk.
+            store::remove(&store::path());
+        }
+        self.state = State::new(settings);
     }
     fn disable(&mut self) {
         self.state = None; // Drop removes the listener and destroys the windows
@@ -107,26 +169,115 @@ impl Module for ClipboardHistory {
 // ---------------------------------------------------------------------------
 // History
 
+/// A scaled copy of an image for its row, made at paint time and kept until the size
+/// (DPI) changes or the entry goes.
+struct Thumb {
+    w: i32,
+    h: i32,
+    max: (i32, i32),
+    bmp: HBITMAP,
+}
+
+impl Drop for Thumb {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.bmp.into());
+        }
+    }
+}
+
+struct Image {
+    /// Packed DIB, exactly as read (`CF_DIBV5` layout when `v5`).
+    data: Vec<u8>,
+    v5: bool,
+    width: i32,
+    height: i32,
+    hash: u64,
+    thumb: RefCell<Option<Thumb>>,
+}
+
+enum Content {
+    Text(String),
+    Image(Image),
+}
+
 struct Entry {
-    text: String,
+    content: Content,
     /// Normalized copy for filtering.
     key: String,
     preview: String,
-    lines: usize,
-    chars: usize,
-    copied: Instant,
+    /// Subtitle without the age.
+    detail: String,
+    copied: SystemTime,
+    pinned: bool,
 }
 
 impl Entry {
-    fn new(text: String) -> Self {
-        Self {
+    /// `None` for blank or oversized texts.
+    fn text(text: String) -> Option<Self> {
+        if text.trim().is_empty() || text.len() > MAX_TEXT {
+            return None;
+        }
+        let lines = text.lines().count().max(1);
+        let lines = if lines == 1 {
+            "1 line".to_string()
+        } else {
+            format!("{lines} lines")
+        };
+        Some(Self {
             key: normalize(&text),
             preview: preview(&text),
-            lines: text.lines().count().max(1),
-            chars: text.chars().count(),
-            copied: Instant::now(),
-            text,
+            detail: format!("{lines}  ·  {} characters", text.chars().count()),
+            copied: SystemTime::now(),
+            pinned: false,
+            content: Content::Text(text),
+        })
+    }
+
+    /// `None` unless `data` is a DIB we can show and paste back.
+    fn image(data: Vec<u8>, v5: bool) -> Option<Self> {
+        if data.len() > MAX_IMAGE {
+            return None;
         }
+        let info = dib::parse(&data)?;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        data.hash(&mut h);
+        let (w, ht) = (info.width, info.height);
+        Some(Self {
+            key: normalize(&format!("image {w}x{ht}")),
+            preview: format!("Image  {w} × {ht}"),
+            detail: size_text(data.len()),
+            copied: SystemTime::now(),
+            pinned: false,
+            content: Content::Image(Image {
+                hash: h.finish(),
+                data,
+                v5,
+                width: w,
+                height: ht,
+                thumb: RefCell::new(None),
+            }),
+        })
+    }
+
+    fn same(&self, other: &Content) -> bool {
+        match (&self.content, other) {
+            (Content::Text(a), Content::Text(b)) => a == b,
+            (Content::Image(a), Content::Image(b)) => a.hash == b.hash && a.data.len() == b.data.len(),
+            _ => false,
+        }
+    }
+
+    fn is_text(&self) -> bool {
+        matches!(self.content, Content::Text(_))
+    }
+}
+
+fn size_text(bytes: usize) -> String {
+    match bytes {
+        0..=1023 => format!("{bytes} bytes"),
+        1024..=1_048_575 => format!("{} KB", bytes / 1024),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
     }
 }
 
@@ -152,21 +303,121 @@ fn preview(text: &str) -> String {
     out
 }
 
-/// Adds `text` at the front; a text already in the list moves to the front instead.
-fn push(entries: &mut Vec<Entry>, text: String, max: usize) {
-    if text.trim().is_empty() || text.len() > MAX_TEXT {
-        return;
+/// The entries, most recent first. Pinned entries keep their place in this order but are
+/// shown first and never evicted.
+struct History {
+    entries: Vec<Entry>,
+    max_items: usize,
+    max_images: usize,
+}
+
+impl History {
+    fn new(max_items: usize, max_images: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            max_items,
+            max_images,
+        }
     }
-    match entries.iter().position(|e| e.text == text) {
-        Some(i) => {
-            let mut e = entries.remove(i);
-            e.copied = Instant::now();
-            entries.insert(0, e);
+
+    /// Adds `entry` at the front; content already in the list moves to the front instead
+    /// (keeping its pin).
+    fn push(&mut self, entry: Entry) {
+        match self.entries.iter().position(|e| e.same(&entry.content)) {
+            Some(i) => {
+                let mut e = self.entries.remove(i);
+                e.copied = SystemTime::now();
+                self.entries.insert(0, e);
+            }
+            None => {
+                self.entries.insert(0, entry);
+                self.trim();
+            }
         }
-        None => {
-            entries.insert(0, Entry::new(text));
-            entries.truncate(max);
+    }
+
+    /// Keeps the newest `max_items` unpinned texts and `max_images` unpinned images.
+    fn trim(&mut self) {
+        let (mut texts, mut images) = (0, 0);
+        let (max_items, max_images) = (self.max_items, self.max_images);
+        self.entries.retain(|e| {
+            if e.pinned {
+                return true;
+            }
+            if e.is_text() {
+                texts += 1;
+                texts <= max_items
+            } else {
+                images += 1;
+                images <= max_images
+            }
+        });
+    }
+
+    /// Indices of the entries matching `q` (normalized): pinned ones first, then the
+    /// others, each group most recent first. Also returns how many are pinned.
+    fn order(&self, q: &str) -> (Vec<usize>, usize) {
+        let matches = |i: &usize| q.is_empty() || self.entries[*i].key.contains(q);
+        let pinned: Vec<usize> = (0..self.entries.len())
+            .filter(|&i| self.entries[i].pinned)
+            .filter(matches)
+            .collect();
+        let n = pinned.len();
+        let rest = (0..self.entries.len())
+            .filter(|&i| !self.entries[i].pinned)
+            .filter(matches);
+        (pinned.into_iter().chain(rest).collect(), n)
+    }
+
+    /// Removes every unpinned entry; returns whether any text went.
+    fn forget_unpinned(&mut self) -> bool {
+        let texts = self.entries.iter().any(|e| !e.pinned && e.is_text());
+        self.entries.retain(|e| e.pinned);
+        texts
+    }
+
+    /// The texts to write to disk: pinned ones, plus the others with `recent`.
+    fn snapshot(&self, recent: bool) -> Vec<store::Saved> {
+        self.entries
+            .iter()
+            .filter(|e| e.pinned || recent)
+            .filter_map(|e| match &e.content {
+                Content::Text(t) => Some(store::Saved {
+                    text: t.clone(),
+                    pinned: e.pinned,
+                    copied: e.copied.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+                }),
+                Content::Image(_) => None,
+            })
+            .collect()
+    }
+
+    /// Adds saved texts after the current entries (only at start-up, when the list is
+    /// still empty). With `recent` false the unpinned ones are dropped; returns whether
+    /// anything was dropped, so the file can be rewritten without them.
+    fn restore(&mut self, saved: Vec<store::Saved>, recent: bool) -> bool {
+        let mut dropped = false;
+        for s in saved {
+            if !s.pinned && !recent {
+                dropped = true;
+                continue;
+            }
+            if self
+                .entries
+                .iter()
+                .any(|e| e.same(&Content::Text(s.text.clone())))
+            {
+                continue;
+            }
+            if let Some(mut e) = Entry::text(s.text) {
+                e.pinned = s.pinned;
+                e.copied = UNIX_EPOCH + Duration::from_secs(s.copied);
+                self.entries.push(e);
+            }
         }
+        let before = self.entries.len();
+        self.trim();
+        dropped || self.entries.len() != before
     }
 }
 
@@ -180,31 +431,34 @@ fn age(secs: u64) -> String {
 }
 
 fn subtitle(e: &Entry) -> String {
-    let lines = if e.lines == 1 {
-        "1 line".to_string()
-    } else {
-        format!("{} lines", e.lines)
-    };
-    format!(
-        "{lines}  ·  {} characters  ·  {}",
-        e.chars,
-        age(e.copied.elapsed().as_secs())
-    )
+    let secs = e.copied.elapsed().map_or(0, |d| d.as_secs());
+    format!("{}  ·  {}", e.detail, age(secs))
 }
 
 enum Read {
     Text(String),
-    /// Nothing to remember: no text, or content marked as private.
+    /// A packed DIB, and whether it is in `CF_DIBV5` layout.
+    Image(Vec<u8>, bool),
+    /// Nothing to remember: no text or image, content marked as private, or copied from
+    /// an excluded program.
     Skip,
     /// Another program still has the clipboard open.
     Busy,
 }
 
-/// Reads the clipboard text unless the source asked clipboard tools to ignore it
-/// (password managers, Windows' own "don't keep in history" flag).
-fn read_clipboard(owner: HWND) -> Read {
+/// Reads the clipboard text (or, without text, image) unless the source asked clipboard
+/// tools to ignore it (password managers, Windows' own "don't keep in history" flag) or
+/// is one of the `exclude`d programs. `images` false ignores images.
+fn read_clipboard(owner: HWND, exclude: &[String], images: bool) -> Read {
     unsafe {
-        if IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err() {
+        let text_available = IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok();
+        let image_available = images
+            && (IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok()
+                || IsClipboardFormatAvailable(CF_DIBV5.0 as u32).is_ok());
+        if !text_available && !image_available {
+            return Read::Skip;
+        }
+        if !exclude.is_empty() && owner::clipboard_source().is_some_and(|p| owner::is_excluded(&p, exclude)) {
             return Read::Skip;
         }
         for name in [
@@ -220,9 +474,11 @@ fn read_clipboard(owner: HWND) -> Read {
             return Read::Busy;
         }
         let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
-        let allowed = read_global(history).is_none_or(|bytes| bytes.get(..4) != Some(&[0, 0, 0, 0]));
-        let text = if allowed {
-            read_global(CF_UNICODETEXT.0 as u32).map(|bytes| {
+        let allowed = read_global(history, 4).is_none_or(|bytes| bytes.get(..4) != Some(&[0, 0, 0, 0]));
+        let read = if !allowed {
+            Read::Skip
+        } else if text_available {
+            read_global(CF_UNICODETEXT.0 as u32, MAX_TEXT * 2 + 2).map_or(Read::Skip, |bytes| {
                 let units: Vec<u16> = bytes
                     .as_chunks::<2>()
                     .0
@@ -230,28 +486,59 @@ fn read_clipboard(owner: HWND) -> Read {
                     .map(|&c| u16::from_le_bytes(c))
                     .take_while(|&u| u != 0)
                     .collect();
-                String::from_utf16_lossy(&units)
+                Read::Text(String::from_utf16_lossy(&units))
             })
         } else {
-            None
+            read_image()
         };
         let _ = CloseClipboard();
-        match text {
-            Some(t) => Read::Text(t),
-            None => Read::Skip,
-        }
+        read
     }
 }
 
-/// Copies one clipboard format (the clipboard must be open). Bounded by `GlobalSize`,
-/// so a text without its terminator cannot make us read past the block.
-unsafe fn read_global(format: u32) -> Option<Vec<u8>> {
+/// The clipboard image (the clipboard must be open), in the layout its owner used:
+/// `CF_DIBV5` if that was placed before `CF_DIB`/`CF_BITMAP`, else `CF_DIB`. Images over
+/// `MAX_IMAGE` are skipped rather than cut.
+unsafe fn read_image() -> Read {
+    let mut format = 0;
+    let mut v5 = false;
+    for _ in 0..1000 {
+        format = EnumClipboardFormats(format);
+        if format == 0 {
+            break;
+        }
+        if format == CF_DIBV5.0 as u32 {
+            v5 = true;
+            break;
+        }
+        if format == CF_DIB.0 as u32 || format == CF_BITMAP.0 as u32 {
+            break;
+        }
+    }
+    let format = if v5 { CF_DIBV5 } else { CF_DIB }.0 as u32;
+    let Ok(h) = GetClipboardData(format) else {
+        return Read::Skip;
+    };
+    let size = GlobalSize(HGLOBAL(h.0));
+    if size == 0 || size > MAX_IMAGE {
+        return Read::Skip;
+    }
+    match read_global(format, MAX_IMAGE) {
+        Some(bytes) => Read::Image(bytes, v5),
+        None => Read::Skip,
+    }
+}
+
+/// Copies one clipboard format (the clipboard must be open), at most `cap` bytes.
+/// Bounded by `GlobalSize`, so a text without its terminator cannot make us read past
+/// the block.
+unsafe fn read_global(format: u32, cap: usize) -> Option<Vec<u8>> {
     if format == 0 || IsClipboardFormatAvailable(format).is_err() {
         return None;
     }
     let h = GetClipboardData(format).ok()?;
     let mem = HGLOBAL(h.0);
-    let size = GlobalSize(mem).min(MAX_TEXT * 2 + 2);
+    let size = GlobalSize(mem).min(cap);
     let p = GlobalLock(mem) as *const u8;
     if p.is_null() {
         return None;
@@ -259,6 +546,53 @@ unsafe fn read_global(format: u32) -> Option<Vec<u8>> {
     let bytes = std::slice::from_raw_parts(p, size).to_vec();
     let _ = GlobalUnlock(mem);
     Some(bytes)
+}
+
+/// Puts an image back on the clipboard: as `CF_DIB`, and also as the original
+/// `CF_DIBV5` when it was copied that way (keeps transparency for apps that read it).
+fn set_clipboard_image(owner: HWND, img: &Image) -> bool {
+    let classic = if img.v5 {
+        match dib::to_classic(&img.data) {
+            Some(c) => c,
+            None => return false,
+        }
+    } else {
+        img.data.clone()
+    };
+    unsafe {
+        if OpenClipboard(Some(owner)).is_err() {
+            return false;
+        }
+        let mut ok = EmptyClipboard().is_ok();
+        if ok && img.v5 {
+            ok = put_global(CF_DIBV5.0 as u32, &img.data);
+        }
+        if ok {
+            ok = put_global(CF_DIB.0 as u32, &classic);
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// `SetClipboardData` with a copy of `bytes` (the clipboard must be open and emptied).
+unsafe fn put_global(format: u32, bytes: &[u8]) -> bool {
+    let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else {
+        return false;
+    };
+    let dst = GlobalLock(mem) as *mut u8;
+    if dst.is_null() {
+        let _ = GlobalFree(Some(mem));
+        return false;
+    }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, bytes.len());
+    let _ = GlobalUnlock(mem);
+    // On success the clipboard owns `mem`; on failure it is still ours.
+    if SetClipboardData(format, Some(HANDLE(mem.0))).is_err() {
+        let _ = GlobalFree(Some(mem));
+        return false;
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -269,6 +603,7 @@ struct Fonts {
     body: HFONT,
     small: HFONT,
     glyph: HFONT,
+    icon: HFONT,
 }
 
 impl Fonts {
@@ -278,13 +613,14 @@ impl Fonts {
             body: font(14, FW_NORMAL.0, w!("Segoe UI"), dpi),
             small: font(12, FW_NORMAL.0, w!("Segoe UI"), dpi),
             glyph: font(16, FW_NORMAL.0, w!("Segoe Fluent Icons"), dpi),
+            icon: font(14, FW_NORMAL.0, w!("Segoe Fluent Icons"), dpi),
         }
     }
 }
 
 impl Drop for Fonts {
     fn drop(&mut self) {
-        for f in [self.query, self.body, self.small, self.glyph] {
+        for f in [self.query, self.body, self.small, self.glyph, self.icon] {
             unsafe {
                 let _ = DeleteObject(f.into());
             }
@@ -296,15 +632,25 @@ struct State {
     listener: HWND,
     /// Created the first time the list is shown.
     popup: HWND,
-    max_items: usize,
-    entries: Vec<Entry>,
+    history: History,
+    exclude: Vec<String>,
+    /// Where pinned (and with `persist_recent`, recent) texts are saved; `None` when
+    /// persistence is off.
+    store: Option<PathBuf>,
+    persist_recent: bool,
+    /// Something to save is waiting for `SAVE_TIMER`.
+    dirty: bool,
+    /// Entry (index into `history.entries`) whose `Del` is waiting for confirmation.
+    confirm: Option<usize>,
     retries: u32,
     /// Window that was active when the list opened: the paste goes there.
     target: HWND,
     query: String,
     pending_surrogate: Option<u16>,
-    /// Indices into `entries` that match the query.
+    /// Indices into `history.entries` that match the query, pinned ones first.
     visible: Vec<usize>,
+    /// How many of `visible` are pinned.
+    pinned_visible: usize,
     selected: usize,
     scroll: usize,
     last_mouse: POINT,
@@ -332,18 +678,23 @@ fn register_class(
 }
 
 impl State {
-    fn new(max_items: usize) -> Option<Box<Self>> {
+    fn new(settings: Settings) -> Option<Box<Self>> {
         register_class(LISTENER_CLASS, listener_proc, false);
         let mut me = Box::new(Self {
             listener: HWND::default(),
             popup: HWND::default(),
-            max_items,
-            entries: Vec::new(),
+            history: History::new(settings.max_items, settings.max_images),
+            exclude: settings.exclude,
+            store: settings.persist.then(store::path),
+            persist_recent: settings.persist_recent,
+            dirty: false,
+            confirm: None,
             retries: 0,
             target: HWND::default(),
             query: String::new(),
             pending_surrogate: None,
             visible: Vec::new(),
+            pinned_visible: 0,
             selected: 0,
             scroll: 0,
             last_mouse: POINT::default(),
@@ -370,20 +721,83 @@ impl State {
             me.listener = hwnd;
             AddClipboardFormatListener(hwnd).ok()?;
         }
+        me.load();
         Some(me)
+    }
+
+    /// Reads the saved texts (persistence on). A file that cannot be decrypted or parsed
+    /// is ignored (and replaced at the next save), with one notification.
+    fn load(&mut self) {
+        let Some(path) = self.store.clone() else {
+            return;
+        };
+        match store::load(&path, MAX_TEXT) {
+            store::Loaded::Missing => {}
+            store::Loaded::Corrupt => warn_store_once(
+                "The saved clipboard history could not be read (damaged, or from another \
+                 Windows account) and was ignored.",
+            ),
+            store::Loaded::Items(items) => {
+                if self.history.restore(items, self.persist_recent) {
+                    self.changed(true);
+                }
+            }
+        }
+    }
+
+    /// Something in the history changed; `on_disk` says whether it affects what the file
+    /// holds. Saving waits for a quiet moment (one-shot timer), never polls.
+    fn changed(&mut self, on_disk: bool) {
+        if self.store.is_none() || !on_disk {
+            return;
+        }
+        self.dirty = true;
+        unsafe {
+            SetTimer(Some(self.listener), SAVE_TIMER, SAVE_DELAY_MS, None);
+        }
+    }
+
+    /// Whether `e` is (or, being pinned, would be) written to the file.
+    fn on_disk(&self, e: &Entry) -> bool {
+        self.store.is_some() && e.is_text() && (e.pinned || self.persist_recent)
+    }
+
+    fn save(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.listener), SAVE_TIMER);
+        }
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        let Some(path) = &self.store else { return };
+        let items = self.history.snapshot(self.persist_recent);
+        if store::save(path, &items).is_err() {
+            warn_store_once("The clipboard history could not be saved to disk.");
+        }
+    }
+
+    fn add(&mut self, entry: Option<Entry>) {
+        let Some(entry) = entry else { return };
+        self.history.push(entry);
+        self.changed(self.on_disk(&self.history.entries[0]));
+        if self.is_open() {
+            self.filter();
+        }
     }
 
     fn capture(&mut self) {
         unsafe {
             let _ = KillTimer(Some(self.listener), RETRY_TIMER);
         }
-        match read_clipboard(self.listener) {
+        match read_clipboard(self.listener, &self.exclude, self.history.max_images > 0) {
             Read::Text(text) => {
                 self.retries = 0;
-                push(&mut self.entries, text, self.max_items);
-                if self.is_open() {
-                    self.filter();
-                }
+                self.add(Entry::text(text));
+            }
+            Read::Image(data, v5) => {
+                self.retries = 0;
+                self.add(Entry::image(data, v5));
             }
             Read::Busy if self.retries < 5 => {
                 self.retries += 1;
@@ -456,10 +870,10 @@ impl State {
     }
 
     fn show(&mut self) {
-        if self.entries.is_empty() {
+        if self.history.entries.is_empty() {
             crate::notify(
                 "Clipboard History",
-                "Still empty: copy some text and you will find it here.",
+                "Still empty: copy some text or an image and you will find it here.",
             );
             return;
         }
@@ -507,7 +921,8 @@ impl State {
         }
     }
 
-    fn hide(&self) {
+    fn hide(&mut self) {
+        self.confirm = None;
         if !self.popup.is_invalid() {
             unsafe {
                 let _ = ShowWindow(self.popup, SW_HIDE);
@@ -524,9 +939,8 @@ impl State {
     /// Recomputes the visible entries for the query and resizes the popup.
     fn filter(&mut self) {
         let q = normalize(self.query.trim());
-        self.visible = (0..self.entries.len())
-            .filter(|&i| q.is_empty() || self.entries[i].key.contains(&q))
-            .collect();
+        (self.visible, self.pinned_visible) = self.history.order(&q);
+        self.confirm = None;
         self.selected = 0;
         self.scroll = 0;
         if self.is_open() {
@@ -571,16 +985,28 @@ impl State {
         (row < self.rows() && idx < self.visible.len()).then_some(idx)
     }
 
+    /// Whether client x `x` is on the pin button of a row.
+    fn on_pin(&self, x: i32) -> bool {
+        let mut rc = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.popup, &mut rc);
+        }
+        x >= rc.right - self.s(PAD + 6 + PIN_W)
+    }
+
     fn paste(&mut self, idx: usize) {
         let Some(&entry) = self.visible.get(idx) else {
             return;
         };
-        let text = self.entries[entry].text.clone();
         let target = self.target;
         self.hide();
         // The clipboard change comes back through WM_CLIPBOARDUPDATE and moves the
         // entry to the top of the list.
-        if set_clipboard_text(self.listener, &text) {
+        let ok = match &self.history.entries[entry].content {
+            Content::Text(text) => set_clipboard_text(self.listener, text),
+            Content::Image(img) => set_clipboard_image(self.listener, img),
+        };
+        if ok {
             unsafe {
                 let _ = SetForegroundWindow(target);
             }
@@ -588,19 +1014,57 @@ impl State {
         }
     }
 
+    /// Puts the selection back on entry `entry` (an index into `history.entries`) after
+    /// the list was rebuilt, or near visible row `fallback` if it is gone.
+    fn reselect(&mut self, entry: Option<usize>, fallback: usize) {
+        self.selected = entry
+            .and_then(|e| self.visible.iter().position(|&v| v == e))
+            .unwrap_or(fallback)
+            .min(self.visible.len().saturating_sub(1));
+        self.move_selection(0);
+    }
+
+    fn toggle_pin(&mut self, idx: usize) {
+        let Some(&entry) = self.visible.get(idx) else {
+            return;
+        };
+        let e = &mut self.history.entries[entry];
+        e.pinned = !e.pinned;
+        let on_disk = e.is_text() && self.store.is_some();
+        self.changed(on_disk);
+        self.filter();
+        self.reselect(Some(entry), idx);
+    }
+
+    /// `Del`: forgets the entry. A pinned one needs a second `Del` to confirm.
     fn delete(&mut self, idx: usize) {
         let Some(&entry) = self.visible.get(idx) else {
             return;
         };
-        self.entries.remove(entry);
-        if self.entries.is_empty() {
+        if self.history.entries[entry].pinned && self.confirm != Some(entry) {
+            self.confirm = Some(entry);
+            self.repaint();
+            return;
+        }
+        let removed = self.history.entries.remove(entry);
+        self.changed(self.on_disk(&removed));
+        if self.history.entries.is_empty() {
             self.hide();
             return;
         }
-        let keep = idx;
         self.filter();
-        self.selected = keep.min(self.visible.len().saturating_sub(1));
-        self.move_selection(0);
+        self.reselect(None, idx);
+    }
+
+    /// `Ctrl+Del`: forgets every entry that is not pinned.
+    fn forget_unpinned(&mut self) {
+        let texts = self.history.forget_unpinned();
+        self.changed(texts && self.persist_recent);
+        if self.history.entries.is_empty() {
+            self.hide();
+            return;
+        }
+        self.filter();
     }
 
     fn type_char(&mut self, unit: u16) {
@@ -640,7 +1104,24 @@ impl State {
 
     fn key_down(&mut self, vk: VIRTUAL_KEY) {
         let page = MAX_ROWS as isize;
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        // Any key answers a pending "forget this pinned entry?": Del confirms, the rest
+        // (Esc included) keeps it.
+        if let Some(pending) = self.confirm.take() {
+            self.repaint();
+            match vk {
+                VK_DELETE if !ctrl && self.visible.get(self.selected) == Some(&pending) => {
+                    self.confirm = Some(pending);
+                    self.delete(self.selected);
+                }
+                VK_ESCAPE => {}
+                _ => self.key_down(vk),
+            }
+            return;
+        }
         match vk {
+            VK_P if ctrl => self.toggle_pin(self.selected),
+            VK_DELETE if ctrl => self.forget_unpinned(),
             VK_ESCAPE if self.query.is_empty() => self.hide(),
             VK_ESCAPE => {
                 self.query.clear();
@@ -655,6 +1136,41 @@ impl State {
             VK_RETURN => self.paste(self.selected),
             VK_DELETE => self.delete(self.selected),
             _ => {}
+        }
+    }
+
+    /// Draws the thumbnail of `img` centred in `bx` on the off-screen `dc`, scaling it
+    /// (HALFTONE) the first time and whenever the box size changes.
+    fn draw_thumb(&self, screen: HDC, dc: HDC, img: &Image, bx: RECT) {
+        let t = theme();
+        let (bw, bh) = (bx.right - bx.left, bx.bottom - bx.top);
+        round_rect(dc, bx, self.s(4), t.card, Some(t.line));
+        let mut cache = img.thumb.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.max != (bw, bh)) {
+            *cache = make_thumb(screen, img, bw - 2, bh - 2).map(|(w, h, bmp)| Thumb {
+                w,
+                h,
+                max: (bw, bh),
+                bmp,
+            });
+        }
+        let Some(th) = cache.as_ref() else { return };
+        unsafe {
+            let src = CreateCompatibleDC(Some(dc));
+            let old = SelectObject(src, th.bmp.into());
+            let _ = BitBlt(
+                dc,
+                bx.left + (bw - th.w) / 2,
+                bx.top + (bh - th.h) / 2,
+                th.w,
+                th.h,
+                Some(src),
+                0,
+                0,
+                SRCCOPY,
+            );
+            SelectObject(src, old);
+            let _ = DeleteDC(src);
         }
     }
 
@@ -688,7 +1204,7 @@ impl State {
                 },
                 DT_CENTER | DT_VCENTER,
             );
-            let count = format!("{} of {}", self.visible.len(), self.entries.len());
+            let count = format!("{} of {}", self.visible.len(), self.history.entries.len());
             let count_w = text_width(dc, fonts.small, &count);
             let text_left = self.s(46);
             let text_right = w - self.s(16) - count_w - self.s(12);
@@ -772,7 +1288,7 @@ impl State {
                     dc,
                     fonts.body,
                     t.subtle,
-                    "No copied text matches this search",
+                    "Nothing copied matches this search",
                     RECT {
                         left: self.s(PAD + 12),
                         top: list_top,
@@ -784,7 +1300,7 @@ impl State {
             }
             let end = (self.scroll + MAX_ROWS).min(self.visible.len());
             for (slot, idx) in (self.scroll..end).enumerate() {
-                let e = &self.entries[self.visible[idx]];
+                let e = &self.history.entries[self.visible[idx]];
                 let top = list_top + slot as i32 * row_h;
                 let row = RECT {
                     left: self.s(PAD),
@@ -808,8 +1324,52 @@ impl State {
                         None,
                     );
                 }
-                let left = row.left + self.s(14);
-                let right = row.right - self.s(12);
+                // The pinned group ends with a hairline.
+                if self.pinned_visible > 0 && idx == self.pinned_visible && slot > 0 {
+                    fill(
+                        dc,
+                        RECT {
+                            left: row.left + self.s(14),
+                            top: top - 1,
+                            right: row.right - self.s(14),
+                            bottom: top,
+                        },
+                        t.line,
+                    );
+                }
+                let pin = RECT {
+                    left: row.right - self.s(6 + PIN_W),
+                    top,
+                    right: row.right - self.s(6),
+                    bottom: top + row_h,
+                };
+                if e.pinned || idx == self.selected {
+                    let (glyph, color) = if e.pinned {
+                        (GLYPH_PINNED, t.accent)
+                    } else {
+                        (GLYPH_PIN, t.subtle)
+                    };
+                    draw_text(
+                        dc,
+                        fonts.icon,
+                        color,
+                        &glyph.to_string(),
+                        pin,
+                        DT_CENTER | DT_VCENTER,
+                    );
+                }
+                let mut left = row.left + self.s(14);
+                let right = pin.left - self.s(4);
+                if let Content::Image(img) = &e.content {
+                    let bx = RECT {
+                        left,
+                        top: top + (row_h - self.s(THUMB_H)) / 2,
+                        right: left + self.s(THUMB_W),
+                        bottom: top + (row_h + self.s(THUMB_H)) / 2,
+                    };
+                    self.draw_thumb(hdc, dc, img, bx);
+                    left = bx.right + self.s(12);
+                }
                 draw_text(
                     dc,
                     fonts.body,
@@ -850,11 +1410,22 @@ impl State {
                 },
                 t.line,
             );
+            let (hint, hint_color) = if self.confirm.is_some() {
+                (
+                    "Forget this pinned entry? Del again to confirm, Esc keeps it",
+                    t.danger,
+                )
+            } else {
+                (
+                    "Enter pastes  ·  Ctrl+P pins  ·  Del forgets  ·  Esc closes",
+                    t.subtle,
+                )
+            };
             draw_text(
                 dc,
                 fonts.small,
-                t.subtle,
-                "Enter pastes  ·  Del forgets  ·  Esc closes",
+                hint_color,
+                hint,
                 RECT {
                     left: self.s(16),
                     top: hint_top,
@@ -892,13 +1463,18 @@ impl State {
                     let y = (lp.0 >> 16 & 0xFFFF) as i16 as i32;
                     if let Some(i) = self.row_at(y).filter(|&i| i != self.selected) {
                         self.selected = i;
+                        self.confirm = None;
                         self.repaint();
                     }
                 }
             }
             WM_LBUTTONUP => {
                 if let Some(i) = self.row_at((lp.0 >> 16 & 0xFFFF) as i16 as i32) {
-                    self.paste(i);
+                    if self.on_pin((lp.0 & 0xFFFF) as i16 as i32) {
+                        self.toggle_pin(i);
+                    } else {
+                        self.paste(i);
+                    }
                 }
             }
             WM_MOUSEWHEEL => {
@@ -913,6 +1489,8 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
+        // A change still waiting for the debounce timer is written now (switch-off, exit).
+        self.save();
         unsafe {
             let _ = RemoveClipboardFormatListener(self.listener);
             for hwnd in [self.listener, self.popup] {
@@ -950,6 +1528,45 @@ pub(crate) fn caret_or_cursor(target: HWND) -> (POINT, i32) {
     }
 }
 
+/// `img` scaled to fit `max_w`×`max_h` with HALFTONE filtering, as a bitmap compatible
+/// with `screen`: (width, height, bitmap).
+fn make_thumb(screen: HDC, img: &Image, max_w: i32, max_h: i32) -> Option<(i32, i32, HBITMAP)> {
+    let info = dib::parse(&img.data)?;
+    let (w, h) = dib::fit(img.width, img.height, max_w, max_h);
+    unsafe {
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        if bmp.is_invalid() {
+            return None;
+        }
+        let dc = CreateCompatibleDC(Some(screen));
+        let old = SelectObject(dc, bmp.into());
+        SetStretchBltMode(dc, HALFTONE);
+        let _ = SetBrushOrgEx(dc, 0, 0, None);
+        let lines = StretchDIBits(
+            dc,
+            0,
+            0,
+            w,
+            h,
+            0,
+            0,
+            img.width,
+            img.height,
+            Some(img.data.as_ptr().add(info.bits_offset) as *const _),
+            img.data.as_ptr() as *const BITMAPINFO,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+        SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+        if lines == 0 {
+            let _ = DeleteObject(bmp.into());
+            return None;
+        }
+        Some((w, h, bmp))
+    }
+}
+
 unsafe extern "system" fn listener_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State;
     if let Some(s) = state.as_mut() {
@@ -960,6 +1577,10 @@ unsafe extern "system" fn listener_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             }
             WM_TIMER if wp.0 == RETRY_TIMER => {
                 s.capture();
+                return LRESULT(0);
+            }
+            WM_TIMER if wp.0 == SAVE_TIMER => {
+                s.save();
                 return LRESULT(0);
             }
             _ => {}
@@ -988,21 +1609,97 @@ mod tests {
         assert_eq!(preview("a\r\nb"), "a ↵ b");
     }
 
+    fn texts(h: &History) -> Vec<&str> {
+        h.entries
+            .iter()
+            .map(|e| match &e.content {
+                Content::Text(t) => t.as_str(),
+                Content::Image(_) => "<image>",
+            })
+            .collect()
+    }
+
+    fn push_text(h: &mut History, t: &str) {
+        if let Some(e) = Entry::text(t.into()) {
+            h.push(e);
+        }
+    }
+
     #[test]
     fn push_dedupes_and_limits() {
-        let mut v = Vec::new();
+        let mut h = History::new(2, 5);
         for t in ["one", "two", "three"] {
-            push(&mut v, t.into(), 2);
+            push_text(&mut h, t);
         }
+        assert_eq!(texts(&h), ["three", "two"]);
+        push_text(&mut h, "two");
+        assert_eq!(texts(&h), ["two", "three"]);
+        push_text(&mut h, "   \n");
+        assert_eq!(h.entries.len(), 2, "blank text is not remembered");
+    }
+
+    #[test]
+    fn pinned_entries_are_never_evicted_and_come_first() {
+        let mut h = History::new(2, 5);
+        push_text(&mut h, "keep");
+        h.entries[0].pinned = true;
+        for t in ["a", "b", "c", "d"] {
+            push_text(&mut h, t);
+        }
+        assert_eq!(texts(&h), ["d", "c", "keep"]);
+        let (order, pinned) = h.order("");
+        assert_eq!(pinned, 1);
+        assert_eq!(order, [2, 0, 1]);
+        let (order, pinned) = h.order("c");
+        assert_eq!((order, pinned), (vec![1], 0));
+        push_text(&mut h, "keep");
+        assert!(h.entries[0].pinned, "copying again keeps the pin");
+        assert!(h.forget_unpinned());
+        assert_eq!(texts(&h), ["keep"]);
+    }
+
+    #[test]
+    fn images_have_their_own_limit_and_dedupe() {
+        let mut h = History::new(10, 2);
+        for w in 1..=3 {
+            h.push(Entry::image(dib::sample(w, 2), false).unwrap());
+        }
+        push_text(&mut h, "text");
+        assert_eq!(texts(&h), ["text", "<image>", "<image>"]);
+        h.push(Entry::image(dib::sample(2, 2), false).unwrap());
+        assert_eq!(h.entries.len(), 3, "the same picture moves to the top");
+        assert!(matches!(&h.entries[0].content, Content::Image(i) if i.width == 2));
+        assert_eq!(h.order(&normalize("Image 2x2")).0, [0]);
+        assert!(Entry::image(vec![1, 2, 3], false).is_none());
+    }
+
+    #[test]
+    fn snapshot_and_restore() {
+        let mut h = History::new(10, 5);
+        push_text(&mut h, "recent");
+        push_text(&mut h, "pinned");
+        h.entries[0].pinned = true;
+        h.push(Entry::image(dib::sample(1, 1), false).unwrap());
+        h.entries[0].pinned = true; // pinned images still stay in memory only
+        let only_pins = h.snapshot(false);
+        assert_eq!(only_pins.len(), 1);
         assert_eq!(
-            v.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(),
-            ["three", "two"]
+            (only_pins[0].text.as_str(), only_pins[0].pinned),
+            ("pinned", true)
         );
-        push(&mut v, "two".into(), 2);
-        assert_eq!(v[0].text, "two");
-        assert_eq!(v.len(), 2);
-        push(&mut v, "   \n".into(), 2);
-        assert_eq!(v.len(), 2, "blank text is not remembered");
+        let all = h.snapshot(true);
+        assert_eq!(all.len(), 2);
+
+        let mut back = History::new(10, 5);
+        assert!(
+            back.restore(all.clone(), false),
+            "dropping the recent text asks for a rewrite"
+        );
+        assert_eq!(texts(&back), ["pinned"]);
+        let mut back = History::new(10, 5);
+        assert!(!back.restore(all, true));
+        assert_eq!(texts(&back), ["pinned", "recent"]);
+        assert!(back.entries[0].pinned && !back.entries[1].pinned);
     }
 
     #[test]
