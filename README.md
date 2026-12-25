@@ -3,10 +3,10 @@
 A PowerToys-style suite of Windows utilities, written in Rust to stay out of the way:
 **one native process, no .NET, no WebView, no GPU, zero CPU while idle.**
 
-| | RustToys 0.7 (27 modules) | PowerToys |
+| | RustToys 0.8 (28 modules) | PowerToys |
 |---|---|---|
 | Processes | 1 | one per module, plus helpers (11 on the dev machine) |
-| Executable | ~1.7 MB, no installer | hundreds of MB installed |
+| Executable | ~1.9 MB, no installer | hundreds of MB installed |
 | Private memory | ~6–9 MB idle, ~9–13 MB while a tool is open | Command Palette alone ~60 MB |
 | CPU while idle | 0 (blocked in `GetMessageW`) | background timers and services |
 
@@ -24,7 +24,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Color Picker** | `Win+Shift+C` | Magnifier that follows the cursor; click copies the colour (HEX, RGB, HSL, HSV, CSS); remembers the last 10 |
 | **Text Extractor** | `Win+Shift+T` | Freeze the screen, drag over text, get it in the clipboard (Windows OCR) |
 | **Screen Ruler** | `Win+Alt+M` | Measures on screen in pixels or DIPs: hover to find the edges around the cursor, drag for a box, `S` for the spacing around an object, `P` pins a guide |
-| **Crop And Lock** | `Win+Alt+T` | Crops part of the active window into a small live copy that stays on top |
+| **Crop And Lock** | `Win+Alt+T` | Crops part of the active window into a small live copy that stays on top (see-through, click-through); `Win+Alt+Shift+T` crops the real, usable window instead |
 | **Paste As Plain Text** | `Win+Ctrl+Alt+V` | Pastes the clipboard without formatting (fonts, colours, links, tables) |
 | **Clipboard History** | `Win+Alt+V` | Remembers the texts and images you copied, with pins, and pastes any of them again |
 | **Text Snippets** | — | Type an abbreviation (`;mail`) and it becomes a longer text, in any app *(off by default)* |
@@ -34,7 +34,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Mouse Jump** | `Win+Shift+D` | A small live picture of all your monitors: click a spot and the cursor jumps there; hovering names the window |
 | **Zoom** | `Win+Shift+Z` | Magnifies the screen around the cursor for presentations; wheel or `+`/`-` change the level |
 | **Workspaces** | `Win+Ctrl+Alt+W` | Saves the open app windows and where they are under a name; restoring moves them back and starts the missing apps |
-| **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), per app or to a text, rules in `config.ini` |
+| **Keyboard Manager** | — | Remaps keys and shortcuts (`CapsLock -> Esc`, `Ctrl+Q -> Alt+F4`), per app or to a text, with a rules editor in the Settings window |
 | **File Locksmith** | — | Explorer context menu "What is using this file?": lists the processes holding a file or folder, and ends them |
 | **Power Menu** | `Win+Ctrl+Alt+P` | Lock, sleep, hibernate, sign out, restart, shut down or turn the screen off, from the keyboard |
 | **Image Resizer** | — | Explorer context menu "Resize pictures": one or many images to a preset or custom size and another format, metadata and GIF animation kept |
@@ -42,7 +42,7 @@ counts shared system DLLs such as `shell32`, which every Explorer-integrated app
 | **Shortcut Guide** | hold `Win` | Hold the Windows key for a moment: an overlay lists the RustToys hotkeys (as configured) and the most useful Windows shortcuts |
 | **Peek** | `Ctrl+Space` (in File Explorer) | Previews the selected file without opening an app: pictures, text and code, PDFs and documents through the shell preview handlers; arrows walk the folder |
 | **Hosts File Editor** | — | Lists the entries of the `hosts` file: switch them on and off, add, edit, delete; asks for admin rights only to save (from the tray) |
-| **Environment Variables** | — | Edits user and system variables, keeping their type, with `Path` and other lists edited entry by entry (missing folders and duplicates marked); admin rights only to save system ones (from the tray) |
+| **Environment Variables** | — | Edits user and system variables, keeping their type, with `Path` and other lists edited entry by entry (missing folders and duplicates marked), secret values hidden until shown; admin rights only to save system ones (from the tray) |
 | **Registry Preview** | — | Explorer context menu "Preview" on `.reg` files (or from the tray): key by key, what importing would add, change or delete compared with the live registry, then import |
 | **Awake** | — | Keeps the PC from sleeping while switched on (from the tray or Settings) |
 
@@ -742,8 +742,11 @@ columns, with keys drawn as keycaps.
 
 - **RustToys**: every enabled module that has a hotkey, with its icon and the hotkey it
   has *now* in `config.ini` (a hotkey taken by another program is shown in red as "not
-  active"), plus how to use Quick Accent, Text Snippets (with your prefix) and Window
-  Layouts when they are on.
+  active"), plus how to use the modules that have no hotkey of their own or a second one,
+  as they are configured: Quick Accent (with its activation key), Text Snippets (with your
+  prefix), Window Layouts, the Launcher prefixes (`/` files, `?` web, `>` command, `<`
+  windows) and Crop And Lock's real-window hotkey, each only when the module is on. These
+  options are read when the guide is switched on (or reloaded).
 - **Windows**: Start, Explorer, Search, Run, Settings, `Win+X`, quick settings,
   notifications, lock, Task Manager; `Alt+Tab`, task view, show desktop, `Win+1…9`,
   maximize, minimize, snap, snap layouts, move to the other monitor; virtual desktops;
@@ -892,16 +895,16 @@ The hotkey rewrites the clipboard as plain text (dropping HTML, RTF and images) 
 `rusttoys.exe --run <module> [argument]` activates a module in the running instance, as
 its hotkey would: handy for Stream Deck buttons, AutoHotkey, desktop shortcuts. Module ids:
 `launcher`, `window_walker`, `always_on_top`, `window_layouts`, `color_picker`,
-`text_extractor`, `plain_paste`,
-`screen_ruler`, `crop_and_lock`, `clipboard_history`, `text_snippets`, `quick_accent`,
-`find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `zoom`, `keyboard_manager`, `power_menu`,
-`shortcut_guide` (shows the guide until a key or click), `hosts_editor`, `env_vars`,
-`file_locksmith`, `image_resizer`, `registry_preview` and `peek` (these four take a path:
-`--run image_resizer "C:\photo.jpg"`; without one, Registry Preview asks for a file and
-`peek` previews the selection of the front File Explorer window), and `workspaces` (with a
-name it restores that workspace: `--run workspaces "Coding"`; without, it opens the list).
-`--run new_plus "C:\folder"` opens the New+ picker for that folder (without a folder, it
-opens the templates folder). `--run about` opens the About window.
+`text_extractor`, `screen_ruler`, `crop_and_lock`, `plain_paste`, `clipboard_history`,
+`text_snippets`, `quick_accent`, `find_my_mouse`, `mouse_highlighter`, `mouse_jump`, `zoom`,
+`keyboard_manager`, `power_menu`, `shortcut_guide` (shows the guide until a key or click),
+`hosts_editor`, `env_vars`, `file_locksmith`, `image_resizer`, `registry_preview` and `peek`
+(these four take a path: `--run image_resizer "C:\photo.jpg"`; without one, Registry
+Preview asks for a file and `peek` previews the selection of the front File Explorer
+window), `new_plus` (with a folder it opens the New+ picker there: `--run new_plus
+"C:\folder"`; without, it opens the templates folder) and `workspaces` (with a name it
+restores that workspace: `--run workspaces "Coding"`; without, it opens the list).
+`--run about` opens the About window.
 
 ## Design
 
@@ -915,12 +918,11 @@ opens the templates folder). `--run about` opens the About window.
   the Color Picker's low-level hooks only while picking, the Mouse Highlighter's only while
   highlighting, the Keyboard Manager's only while it has rules, the Text Extractor's,
   Screen Ruler's and Mouse Jump's screenshots (and Mouse Jump's window thumbnails) only
-  while open. A disabled module costs a
-  few bytes.
+  while open. A disabled module costs a few bytes.
 - **Keyboard hooks** (`src/keys.rs`): Keyboard Manager, Quick Accent, Text Snippets and
-  Shortcut Guide each run their low-level hook on a thread of their own, so a busy window never delays typing.
-  Every key RustToys sends is tagged and ignored by all of them: one module's output is
-  never another's input.
+  Shortcut Guide each run their low-level hook on a thread of their own, so a busy window
+  never delays typing. Every key RustToys sends is tagged and ignored by all of them: one
+  module's output is never another's input.
 - **Theme** (`src/theme.rs`): one palette (`Theme`: `bg`, `card`, `card_border`, `chip`,
   `chip_hover`, `text`, `subtle`, `accent`, `accent_text`, `danger`, `danger_text`,
   `selected`, `line`, `border`) in a dark and a light variant. The light/dark choice comes
@@ -1276,6 +1278,7 @@ OneDrive with `CARGO_TARGET_DIR`.
 - [x] Crop And Lock: opacity and click-through for the copy.
 - [x] Crop And Lock: a "reparent" mode that moves the real window into the crop so it can be
       used.
+- [x] Environment Variables: values of secret-looking variables hidden until shown.
 
 ### Settings and project
 
