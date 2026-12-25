@@ -90,14 +90,22 @@ impl Module for ScreenRuler {
     }
     fn options(&self) -> &'static [crate::modules::OptionSpec] {
         use crate::modules::OptionSpec as O;
-        const OPTIONS: &[O] = &[O::int(
-            "tolerance",
-            "Edge tolerance",
-            "0-255: how different a colour must be to count as an edge",
-            0,
-            255,
-            5,
-        )];
+        const OPTIONS: &[O] = &[
+            O::int(
+                "tolerance",
+                "Edge tolerance",
+                "0-255: how different a colour must be to count as an edge",
+                0,
+                255,
+                5,
+            ),
+            O::choice(
+                "units",
+                "Units",
+                "Physical pixels, or device-independent pixels on scaled monitors",
+                &[("px", "Pixels"), ("dip", "DIPs")],
+            ),
+        ];
         OPTIONS
     }
     fn enable(&mut self, cfg: &Config) {

@@ -102,11 +102,17 @@ impl Module for ImageResizer {
     }
     fn options(&self) -> &'static [crate::modules::OptionSpec] {
         use crate::modules::OptionSpec as O;
-        const OPTIONS: &[O] = &[O::text(
-            "presets",
-            "Presets",
-            "Name WxH or Name N%, separated by ;",
-        )];
+        const OPTIONS: &[O] = &[
+            O::text("presets", "Presets", "Name WxH or Name N%, separated by ;"),
+            O::int(
+                "jpeg_quality",
+                "JPEG quality",
+                "1-100, for JPEG (and WebP) copies",
+                1,
+                100,
+                5,
+            ),
+        ];
         OPTIONS
     }
     fn enable(&mut self, cfg: &Config) {

@@ -147,14 +147,39 @@ impl Module for ClipboardHistory {
     }
     fn options(&self) -> &'static [crate::modules::OptionSpec] {
         use crate::modules::OptionSpec as O;
-        const OPTIONS: &[O] = &[O::int(
-            "max_items",
-            "Texts kept",
-            "How many copied texts are remembered",
-            1,
-            500,
-            5,
-        )];
+        const OPTIONS: &[O] = &[
+            O::int(
+                "max_items",
+                "Texts kept",
+                "How many copied texts are remembered (pinned ones do not count)",
+                1,
+                500,
+                5,
+            ),
+            O::int(
+                "max_images",
+                "Images kept",
+                "How many copied images are remembered, in memory only; 0 ignores images",
+                0,
+                50,
+                1,
+            ),
+            O::text(
+                "exclude",
+                "Excluded programs",
+                "Copies from these programs are not remembered (names separated by ;)",
+            ),
+            O::bool(
+                "persist",
+                "Keep pinned texts after restarting",
+                "Saved encrypted with your Windows account (DPAPI); off deletes the file",
+            ),
+            O::bool(
+                "persist_recent",
+                "Also keep recent texts",
+                "With the option above, the unpinned texts are saved too",
+            ),
+        ];
         OPTIONS
     }
     fn enable(&mut self, cfg: &Config) {

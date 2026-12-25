@@ -111,6 +111,18 @@ impl Module for ShortcutGuide {
     fn default_options(&self, cfg: &mut Config) {
         cfg.set_default("shortcut_guide.delay_ms", DEFAULT_DELAY_MS);
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[O::int(
+            "delay_ms",
+            "Delay",
+            "Milliseconds the Windows key is held before the guide shows",
+            200,
+            5000,
+            100,
+        )];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let delay = cfg
             .usize("shortcut_guide.delay_ms", DEFAULT_DELAY_MS)

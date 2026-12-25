@@ -144,6 +144,23 @@ impl Module for TextExtractor {
         cfg.set_default("text_extractor.language", "auto");
         cfg.set_default("text_extractor.lines", "keep");
     }
+    fn options(&self) -> &'static [crate::modules::OptionSpec] {
+        use crate::modules::OptionSpec as O;
+        const OPTIONS: &[O] = &[
+            O::text(
+                "language",
+                "OCR language",
+                "auto (your profile languages) or a language tag such as it-IT or en-US",
+            ),
+            O::choice(
+                "lines",
+                "Line breaks",
+                "Keep the lines as on screen, or join them into paragraphs",
+                &[("keep", "Keep"), ("join", "Join")],
+            ),
+        ];
+        OPTIONS
+    }
     fn enable(&mut self, cfg: &Config) {
         let mut language = parse_language(&cfg.str("text_extractor.language", "auto"));
         if let Some(tag) = &language {
